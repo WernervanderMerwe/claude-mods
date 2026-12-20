@@ -371,3 +371,35 @@ test('a wrap_up without an ask leaves a Turn update fyi', async ($, on) => {
   await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing' } as any)
   expect(stored.items[0]).toMatchObject({ type: 'fyi', title: 'Turn update', body: 'Did the thing', status: 'open' })
 })
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`an opened history body draws one Text per line on ${surface}`, async ($, on) => {
+    on('state.get', histState([done('ac1', 5, { body: 'l1\nl2' })], { open: true, itemId: 'ac1' }))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Text', text: /^l1$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /^l2$/ })).toBeTruthy()
+    await ui.unmount()
+  })
+}
+
+test('card_answer marks an open item done without touching unread', async ($, on) => {
+  let stored: any = { items: [item('ac1', 'decision', 1)], nextId: 2, unread: [] }
+  on('state.get', () => ({ value: { value: stored, version: 1 } }))
+  on('state.set', (_$, e: any) => {
+    if (e.key === 'items') stored = e.value
+    return { value: undefined }
+  })
+  const r: any = await $.tool.call({ tool: 'mcp__review-card__card_answer', id: 'ac1', note: 'in chat' } as any)
+  expect(r.result).toMatch(/ac1/)
+  expect(stored.items[0]).toMatchObject({ status: 'done', answer: 'yes', note: 'in chat' })
+  expect(stored.unread).toEqual([])
+})
+
+test('card_answer denies an unknown or already-done id', async ($, on) => {
+  const stored: any = { items: [done('ac1', 2)], nextId: 2, unread: [] }
+  on('state.get', () => ({ value: { value: stored, version: 1 } }))
+  const a: any = await $.tool.call({ tool: 'mcp__review-card__card_answer', id: 'ac9' } as any)
+  const b: any = await $.tool.call({ tool: 'mcp__review-card__card_answer', id: 'ac1' } as any)
+  expect(JSON.stringify(a)).toMatch(/unknown item ac9/)
+  expect(JSON.stringify(b)).toMatch(/not open/)
+})

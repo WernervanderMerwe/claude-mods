@@ -15,36 +15,45 @@ export const emptyState = (): CardState => ({ items: [], nextId: 1, unread: [] }
 // State persisted by an earlier version has no `unread`.
 const unreadOf = (state: CardState): string[] => state.unread ?? []
 
-const ANSWERS = { decision: 'yes', instruction: 'done', fyi: 'ack', warning: 'ack' } as const
-const LABELS = { yes: 'Yes', done: 'Done', ack: 'Ack' } as const
+// One row per item type: the answer word, its button label and the heading tag.
+const TYPE_INFO = {
+  decision: { answer: 'yes', label: 'Yes', tag: 'D' },
+  instruction: { answer: 'done', label: 'Done', tag: 'I' },
+  fyi: { answer: 'ack', label: 'Ack', tag: 'FYI' },
+  warning: { answer: 'ack', label: 'Ack', tag: 'W' },
+} as const satisfies Record<CardItemType, { answer: NonNullable<CardItem['answer']>; label: string; tag: string }>
 
-const TAGS = { decision: 'D', instruction: 'I', fyi: 'FYI', warning: 'W' } as const
+export const typeTag = (type: CardItemType): string => TYPE_INFO[type].tag
 
-export const typeTag = (type: CardItemType): string => TAGS[type]
+export const answerFor = (type: CardItemType): NonNullable<CardItem['answer']> => TYPE_INFO[type].answer
+export const answerLabel = (type: CardItemType): string => TYPE_INFO[type].label
 
-export const answerFor = (type: CardItemType): NonNullable<CardItem['answer']> => ANSWERS[type]
-export const answerLabel = (type: CardItemType): string => LABELS[answerFor(type)]
+type Answered = { state: CardState; item: CardItem } | { error: string }
 
-export function answer(
-  state: CardState,
-  id: string,
-  now: number,
-): { state: CardState; item: CardItem } | { error: string } {
+// Close an open item. `word` and `note` default to the type's answer word and none; `unread` says
+// whether Claude still has to be told (a button press) or already knows (card_answer).
+function close(state: CardState, id: string, now: number, word?: CardItem['answer'], note?: string, tell = true): Answered {
   const found = state.items.find(i => i.id === id)
   if (!found) return { error: `unknown item ${id}` }
   if (found.status !== 'open') return { error: `${id} is not open` }
-  const word = answerFor(found.type)
-  const item: CardItem = { ...found, status: 'done', answer: word, answeredAt: now }
+  const given = word ?? answerFor(found.type)
+  const item: CardItem = { ...found, status: 'done', answer: given, answeredAt: now, ...(note ? { note } : {}) }
   return {
     state: {
       ...state,
       ...(state.focusId === id ? { focusForced: false } : {}),
       items: state.items.map(i => (i.id === id ? item : i)),
-      unread: [...unreadOf(state), `${id} ${word}`],
+      unread: tell ? [...unreadOf(state), `${id} ${given}`] : unreadOf(state),
     },
     item,
   }
 }
+
+export const answer = (state: CardState, id: string, now: number): Answered => close(state, id, now)
+
+// Werner answered in chat: same close as the button, but Claude already knows, so nothing goes to unread.
+export const answerNow = (state: CardState, id: string, word: CardItem['answer'] | undefined, now: number, note?: string): Answered =>
+  close(state, id, now, word, note, false)
 
 export function takeAnswers(state: CardState): { state: CardState; line: string | null } {
   const unread = unreadOf(state)
@@ -72,38 +81,48 @@ export function post(
     status: 'open',
     createdAt: now,
   }
-  // A new item expands the card again: the rebuilt state carries no `minimised`.
-  return { state: { items: [...state.items, item], nextId: state.nextId + 1, unread: unreadOf(state) }, item }
+  // A new item expands the card again (no `minimised`) but keeps the focus. A new warning pins the card
+  // to warnings, so it also ends any forced focus set before it.
+  const { minimised: _m, ...rest } = state
+  const next: CardState = {
+    ...rest,
+    items: [...state.items, item],
+    nextId: state.nextId + 1,
+    unread: unreadOf(state),
+    ...(input.type === 'warning' ? { focusForced: false } : {}),
+  }
+  return { state: next, item }
 }
 
 // Every wrap_up call keeps one open "Turn update" fyi (rewritten in place, bumped to fresh) and, with an
 // `ask`, an open decision titled with it (body rewritten when one exists). A long recap is cut, not rejected.
-export function mirrorTurn(state: CardState, input: { ask?: string; recap?: string }, now: number): CardState | null {
+export function mirrorTurn(state: CardState, input: { ask?: string; recap?: string }, now: number): CardState {
   const body = (input.recap ?? '').trimEnd().split('\n').slice(0, MAX_BODY_LINES).join('\n')
   const rewrite = (s: CardState, id: string): CardState => ({
     ...s,
     items: s.items.map(i => (i.id === id ? { ...i, body, createdAt: now } : i)),
   })
   const open = (s: CardState, match: (i: CardItem) => boolean) => s.items.find(i => i.status === 'open' && match(i))
+  // The titles are non-empty single lines and the body is cut to the cap, so post cannot fail here.
+  const add = (s: CardState, type: CardItemType, title: string): { state: CardState; id: string } => {
+    const r = post(s, { type, title, body }, now) as { state: CardState; item: CardItem }
+    return { state: r.state, id: r.item.id }
+  }
   let next = state
 
   const turn = open(next, i => !!i.turnUpdate)
   if (turn) next = rewrite(next, turn.id)
   else {
-    const r = post(next, { type: 'fyi', title: 'Turn update', body }, now)
-    if (!('error' in r)) next = { ...r.state, items: r.state.items.map(i => (i.id === r.item.id ? { ...i, turnUpdate: true as const } : i)) }
+    const r = add(next, 'fyi', 'Turn update')
+    next = { ...r.state, items: r.state.items.map(i => (i.id === r.id ? { ...i, turnUpdate: true as const } : i)) }
   }
 
   const title = (input.ask ?? '').trim().split(/\r?\n/)[0]?.trim() ?? ''
   if (title) {
     const dec = open(next, i => i.type === 'decision' && i.title === title)
-    if (dec) next = rewrite(next, dec.id)
-    else {
-      const r = post(next, { type: 'decision', title, body }, now)
-      if (!('error' in r)) next = r.state
-    }
+    next = dec ? rewrite(next, dec.id) : add(next, 'decision', title).state
   }
-  return next === state ? null : next
+  return next
 }
 
 // Rewrite an item in place, focus it and expand the card so the new text shows.
@@ -148,10 +167,20 @@ export function reopen(
   const found = state.items.find(i => i.id === id)
   if (!found) return { error: `unknown item ${id}` }
   if (found.status !== 'done') return { error: `${id} is not done` }
-  const { answer: _a, answeredAt: _t, ...rest } = found
-  const item: CardItem = { ...rest, status: 'open' }
+  const { answer: _a, answeredAt: _t, note: _n, ...rest } = found
+  // Only one Turn update stays open: an old one comes back as a plain fyi when another is open.
+  const otherTurn = state.items.some(i => i.id !== id && i.status === 'open' && i.turnUpdate)
+  const { turnUpdate: _u, ...plain } = rest
+  const item: CardItem = { ...(otherTurn ? plain : rest), status: 'open' }
   return {
-    state: { ...state, items: state.items.map(i => (i.id === id ? item : i)), focusId: id, focusForced: true },
+    state: {
+      ...state,
+      items: state.items.map(i => (i.id === id ? item : i)),
+      focusId: id,
+      focusForced: true,
+      // Claude hears of it on the next prompt even if the filled "reopen" text is not sent.
+      unread: [...unreadOf(state), `${id} reopened`],
+    },
     item,
   }
 }

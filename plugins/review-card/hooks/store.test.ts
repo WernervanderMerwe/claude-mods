@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mirrorTurn, answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, step, update, takeAnswers, toggleMinimised, isMinimised, focusLine, history, reopen, typeTag, historyLine } from './store'
+import { mirrorTurn, answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, step, update, takeAnswers, toggleMinimised, isMinimised, focusLine, history, reopen, typeTag, historyLine, answerNow } from './store'
 
 const ok = (r: ReturnType<typeof post>) => {
   if ('error' in r) throw new Error(r.error)
@@ -386,5 +386,94 @@ describe('type tags and history line', () => {
   it('tolerates a done item with no answer', () => {
     const item = { id: 'ac1', type: 'warning', title: 't', body: '', blocking: false, status: 'done', createdAt: 1 } as const
     expect(historyLine(item)).toBe('history · W ac1: t')
+  })
+})
+
+describe('cm-gr7 regressions', () => {
+  const seeded = () => {
+    let s = ok(post(emptyState(), { ...base, title: 'a' }, 1)).state
+    s = ok(post(s, { ...base, title: 'b' }, 2)).state
+    return s
+  }
+
+  it('a warning posted after a forced focus beats it', () => {
+    const forced = update(seeded(), 'ac1', { body: 'new' })
+    if ('error' in forced) throw new Error(forced.error)
+    expect(focused(forced.state)?.id).toBe('ac1')
+    const s = ok(post(forced.state, { ...base, type: 'warning', title: 'w' }, 3)).state
+    expect(focused(s)?.type).toBe('warning')
+  })
+
+  it('a forced focus on a non-warning still wins over an older warning', () => {
+    let s = ok(post(emptyState(), { ...base, type: 'warning', title: 'w' }, 1)).state
+    s = ok(post(s, base, 2)).state
+    const r = update(s, 'ac2', { body: 'x' })
+    if ('error' in r) throw new Error(r.error)
+    expect(focused(r.state)?.id).toBe('ac2')
+  })
+
+  it('post keeps the focus and the forced flag, and un-minimises', () => {
+    const stepped = step(seeded(), 1)
+    const s = ok(post({ ...stepped, minimised: true }, base, 3)).state
+    expect(s.focusId).toBe('ac2')
+    expect(focused(s)?.id).toBe('ac2')
+    expect(isMinimised(s)).toBe(false)
+    const forced = update(seeded(), 'ac2', { body: 'x' })
+    if ('error' in forced) throw new Error(forced.error)
+    expect(ok(post(forced.state, base, 4)).state).toMatchObject({ focusId: 'ac2', focusForced: true })
+  })
+
+  it('the wrap_up mirror keeps the person focus', () => {
+    const s = mirrorTurn(step(seeded(), 1), { recap: 'x', ask: 'q?' }, 5)
+    expect(focused(s)?.id).toBe('ac2')
+  })
+
+  it('reopening an old turn update while another is open drops its turnUpdate flag', () => {
+    let s = mirrorTurn(emptyState(), { recap: 'one' }, 1)
+    const a = answer(s, 'ac1', 2)
+    if ('error' in a) throw new Error(a.error)
+    s = mirrorTurn(a.state, { recap: 'two' }, 3)
+    const r = reopen(s, 'ac1', 4)
+    if ('error' in r) throw new Error(r.error)
+    expect(r.item.turnUpdate).toBeUndefined()
+    expect(r.state.items.filter(i => i.turnUpdate && i.status === 'open')).toHaveLength(1)
+  })
+
+  it('reopening a turn update with no other open one keeps its flag', () => {
+    const s = mirrorTurn(emptyState(), { recap: 'one' }, 1)
+    const a = answer(s, 'ac1', 2)
+    if ('error' in a) throw new Error(a.error)
+    const r = reopen(a.state, 'ac1', 3)
+    if ('error' in r) throw new Error(r.error)
+    expect(r.item.turnUpdate).toBe(true)
+  })
+
+  it('reopen adds a reopened line to unread', () => {
+    const a = answer(seeded(), 'ac1', 2)
+    if ('error' in a) throw new Error(a.error)
+    const r = reopen(takeAnswers(a.state).state, 'ac1', 3)
+    if ('error' in r) throw new Error(r.error)
+    expect(r.state.unread).toEqual(['ac1 reopened'])
+  })
+})
+
+describe('answerNow (card_answer)', () => {
+  const open = () => ok(post(emptyState(), { ...base, type: 'decision', title: 'q' }, 1)).state
+  it('answers with the type word and leaves unread untouched', () => {
+    const r = answerNow(open(), 'ac1', undefined, 5)
+    if ('error' in r) throw new Error(r.error)
+    expect(r.item).toMatchObject({ status: 'done', answer: 'yes', answeredAt: 5 })
+    expect(r.state.unread).toEqual([])
+  })
+  it('takes an explicit answer and a note', () => {
+    const r = answerNow(open(), 'ac1', 'ack', 5, 'said so in chat')
+    if ('error' in r) throw new Error(r.error)
+    expect(r.item).toMatchObject({ answer: 'ack', note: 'said so in chat' })
+  })
+  it('errors on unknown and already-done ids', () => {
+    expect('error' in answerNow(open(), 'ac9', undefined, 5)).toBe(true)
+    const r = answerNow(open(), 'ac1', undefined, 5)
+    if ('error' in r) throw new Error(r.error)
+    expect('error' in answerNow(r.state, 'ac1', undefined, 6)).toBe(true)
   })
 })

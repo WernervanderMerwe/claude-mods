@@ -11,6 +11,7 @@ export type CardItem = {
   answer?: 'yes' | 'ack' | 'done'
   createdAt: number
   answeredAt?: number
+  note?: string
   turnUpdate?: true
 }
 
