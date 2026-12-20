@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, test } from 'claude-code/testing'
 import { mirrorTurn, answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, step, update, takeAnswers, toggleMinimised, isMinimised, focusLine, history, reopen, typeTag, historyLine, answerNow } from './store'
 
 const ok = (r: ReturnType<typeof post>) => {
@@ -8,33 +8,33 @@ const ok = (r: ReturnType<typeof post>) => {
 const base = { type: 'fyi', title: 't', body: 'b' } as const
 
 describe('card store', () => {
-  it('issues ids ac1, ac2 in sequence', () => {
+  test('issues ids ac1, ac2 in sequence', () => {
     const a = ok(post(emptyState(), base, 1))
     const b = ok(post(a.state, base, 2))
     expect([a.item.id, b.item.id]).toEqual(['ac1', 'ac2'])
     expect(a.item).toMatchObject({ status: 'open', blocking: false, createdAt: 1 })
   })
 
-  it('never reuses an id after items are gone', () => {
+  test('never reuses an id after items are gone', () => {
     const a = ok(post(emptyState(), base, 1))
     const trimmed = { ...a.state, items: [] }
     expect(ok(post(trimmed, base, 2)).item.id).toBe('ac2')
   })
 
-  it('accepts a 10 line body and rejects 11', () => {
+  test('accepts a 10 line body and rejects 11', () => {
     const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
     expect('error' in post(emptyState(), { ...base, body: lines(10) }, 1)).toBe(false)
     expect('error' in post(emptyState(), { ...base, body: lines(11) }, 1)).toBe(true)
   })
 
-  it('rejects empty or multi-line titles and commands on non-instructions', () => {
+  test('rejects empty or multi-line titles and commands on non-instructions', () => {
     expect('error' in post(emptyState(), { ...base, title: '  ' }, 1)).toBe(true)
     expect('error' in post(emptyState(), { ...base, title: 'a\nb' }, 1)).toBe(true)
     expect('error' in post(emptyState(), { ...base, commands: ['ls'] }, 1)).toBe(true)
     expect('error' in post(emptyState(), { ...base, type: 'instruction', commands: ['ls'] }, 1)).toBe(false)
   })
 
-  it('orders open items warnings first then oldest first, and filters by status', () => {
+  test('orders open items warnings first then oldest first, and filters by status', () => {
     let s = emptyState()
     s = ok(post(s, { ...base, title: 'first' }, 1)).state
     s = ok(post(s, { ...base, title: 'second' }, 2)).state
@@ -45,7 +45,7 @@ describe('card store', () => {
     expect(list(done).length).toBe(3)
   })
 
-  it('builds the collapsed line from the first ordered open item', () => {
+  test('builds the collapsed line from the first ordered open item', () => {
     let s = ok(post(emptyState(), { ...base, title: 'pick one' }, 1)).state
     s = ok(post(s, { ...base, title: 'second' }, 2)).state
     expect(collapsedLine(s)).toBe('1/2 open · FYI ac1: pick one')
@@ -53,7 +53,7 @@ describe('card store', () => {
     expect(collapsedLine(s)).toBe('1/3 open · W ac3: careful')
   })
 
-  it('returns null for an empty card or when nothing is open', () => {
+  test('returns null for an empty card or when nothing is open', () => {
     expect(collapsedLine(emptyState())).toBeNull()
     const s = ok(post(emptyState(), base, 1)).state
     expect(collapsedLine({ ...s, items: s.items.map(i => ({ ...i, status: 'done' as const })) })).toBeNull()
@@ -66,7 +66,7 @@ describe('card store', () => {
       return ok(post(s, { ...base, title: 'three' }, 3)).state
     }
 
-    it('steps forward and back through open items, wrapping', () => {
+    test('steps forward and back through open items, wrapping', () => {
       let s = three()
       expect(focused(s)?.id).toBe('ac1')
       s = step(s, 1)
@@ -77,21 +77,21 @@ describe('card store', () => {
       expect(focused(step(s, -1))?.id).toBe('ac3')
     })
 
-    it('does nothing with zero or one open item', () => {
+    test('does nothing with zero or one open item', () => {
       const one = ok(post(emptyState(), base, 1)).state
       expect(step(one, 1)).toEqual(one)
       expect(step(one, -1)).toEqual(one)
       expect(step(emptyState(), 1)).toEqual(emptyState())
     })
 
-    it('falls back to the first open item when the focused one is answered', () => {
+    test('falls back to the first open item when the focused one is answered', () => {
       let s = step(three(), 1)
       s = ('state' in answer(s, 'ac2', 5) ? (answer(s, 'ac2', 5) as { state: typeof s }).state : s)
       expect(focused(s)?.id).toBe('ac1')
       expect(collapsedLine(s)).toBe('1/2 open · FYI ac1: one')
     })
 
-    it('falls back when focusId is missing or unknown', () => {
+    test('falls back when focusId is missing or unknown', () => {
       const s = three()
       expect(focused({ ...s, focusId: 'ac99' })?.id).toBe('ac1')
       expect(focused(emptyState())).toBeUndefined()
@@ -104,7 +104,7 @@ describe('card store', () => {
       return r
     }
 
-    it('maps each type to its answer word and label', () => {
+    test('maps each type to its answer word and label', () => {
       expect(answerFor('decision')).toBe('yes')
       expect(answerFor('instruction')).toBe('done')
       expect(answerFor('fyi')).toBe('ack')
@@ -115,7 +115,7 @@ describe('card store', () => {
       expect(answerLabel('warning')).toBe('Ack')
     })
 
-    it('answering closes the item, records it, and moves the collapsed line on', () => {
+    test('answering closes the item, records it, and moves the collapsed line on', () => {
       let s = ok(post(emptyState(), { ...base, type: 'decision', title: 'pick' }, 1)).state
       s = ok(post(s, { ...base, title: 'second' }, 2)).state
       const input = JSON.stringify(s)
@@ -127,21 +127,21 @@ describe('card store', () => {
       expect(r.state.unread).toEqual(['ac1 yes'])
     })
 
-    it('rejects unknown ids and double answers', () => {
+    test('rejects unknown ids and double answers', () => {
       const s = ok(post(emptyState(), base, 1)).state
       expect('error' in answer(s, 'ac9', 2)).toBe(true)
       const r = okA(answer(s, 'ac1', 2))
       expect('error' in answer(r.state, 'ac1', 3)).toBe(true)
     })
 
-    it('treats state persisted without unread as empty', () => {
+    test('treats state persisted without unread as empty', () => {
       const old = { items: [], nextId: 1 } as unknown as ReturnType<typeof emptyState>
       const s = ok(post(old, base, 1)).state
       expect(okA(answer(s, 'ac1', 2)).state.unread).toEqual(['ac1 ack'])
       expect(takeAnswers(old)).toMatchObject({ line: null, state: { unread: [] } })
     })
 
-    it('takeAnswers builds the line once and clears unread', () => {
+    test('takeAnswers builds the line once and clears unread', () => {
       let s = ok(post(emptyState(), { ...base, type: 'decision' }, 1)).state
       s = ok(post(s, base, 2)).state
       s = okA(answer(s, 'ac1', 3)).state
@@ -154,7 +154,7 @@ describe('card store', () => {
     })
   })
 
-  it('toggles minimised and treats absent as expanded', () => {
+  test('toggles minimised and treats absent as expanded', () => {
     const s = ok(post(emptyState(), base, 1)).state
     expect(isMinimised(s)).toBe(false)
     const m = toggleMinimised(s)
@@ -162,7 +162,7 @@ describe('card store', () => {
     expect(isMinimised(toggleMinimised(m))).toBe(false)
   })
 
-  it('posting expands the card again', () => {
+  test('posting expands the card again', () => {
     const m = toggleMinimised(ok(post(emptyState(), base, 1)).state)
     expect(isMinimised(ok(post(m, base, 2)).state)).toBe(false)
   })
@@ -177,7 +177,7 @@ describe('warnings stay pinned', () => {
     return s
   }
 
-  it('step cycles among open warnings only and focused stays a warning', () => {
+  test('step cycles among open warnings only and focused stays a warning', () => {
     let s = build()
     expect(focused(s)?.title).toBe('w1')
     s = step(s, 1)
@@ -187,7 +187,7 @@ describe('warnings stay pinned', () => {
     expect(focused({ ...s, focusId: 'ac1' })?.type).toBe('warning')
   })
 
-  it('releases after the warnings are acked', () => {
+  test('releases after the warnings are acked', () => {
     let s = build()
     s = (answer(s, 'ac2', 5) as { state: typeof s }).state
     s = (answer(s, 'ac3', 6) as { state: typeof s }).state
@@ -197,11 +197,11 @@ describe('warnings stay pinned', () => {
 
 describe('body trimming', () => {
   const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
-  it('accepts 10 lines plus a trailing newline and stores it trimmed', () => {
+  test('accepts 10 lines plus a trailing newline and stores it trimmed', () => {
     const r = ok(post(emptyState(), { ...base, body: lines(10) + '\n\n ' }, 1))
     expect(r.item.body).toBe(lines(10))
   })
-  it('rejects 11 lines', () => {
+  test('rejects 11 lines', () => {
     expect('error' in post(emptyState(), { ...base, body: lines(11) + '\n' }, 1)).toBe(true)
   })
 })
@@ -212,7 +212,7 @@ describe('update', () => {
     s = ok(post(s, { ...base, title: 'b' }, 2)).state
     return { ...s, minimised: true }
   }
-  it('rewrites in place, focuses it and un-minimises', () => {
+  test('rewrites in place, focuses it and un-minimises', () => {
     const r = update(seeded(), 'ac2', { body: 'new body\n', title: 'B2' })
     if ('error' in r) throw new Error(r.error)
     expect(r.item).toMatchObject({ id: 'ac2', title: 'B2', body: 'new body' })
@@ -220,7 +220,7 @@ describe('update', () => {
     expect(r.state.focusId).toBe('ac2')
     expect(isMinimised(r.state)).toBe(false)
   })
-  it('errors on unknown id, empty patch, long body, bad title', () => {
+  test('errors on unknown id, empty patch, long body, bad title', () => {
     expect('error' in update(seeded(), 'ac9', { body: 'x' })).toBe(true)
     expect('error' in update(seeded(), 'ac1', {})).toBe(true)
     expect('error' in update(seeded(), 'ac1', { body: Array(11).fill('x').join('\n') })).toBe(true)
@@ -240,35 +240,35 @@ describe('update focus beats warning pinning', () => {
     if ('error' in r) throw new Error(r.error)
     return r.state
   }
-  it('shows an updated non-warning while a warning is open', () => {
+  test('shows an updated non-warning while a warning is open', () => {
     expect(focused(upd(build(), 'ac1'))?.id).toBe('ac1')
   })
-  it('the arrows release it back to the warnings', () => {
+  test('the arrows release it back to the warnings', () => {
     const s = step(upd(build(), 'ac1'), 1)
     expect(focused(s)?.type).toBe('warning')
     expect(focused({ ...s, focusId: 'ac1' })?.type).toBe('warning')
   })
-  it('answering the item releases it', () => {
+  test('answering the item releases it', () => {
     const r = answer(upd(build(), 'ac1'), 'ac1', 9)
     if ('error' in r) throw new Error(r.error)
     expect(focused(r.state)?.type).toBe('warning')
   })
-  it('a plain focusId on a non-warning is still ignored', () => {
+  test('a plain focusId on a non-warning is still ignored', () => {
     expect(focused({ ...build(), focusId: 'ac1' })?.type).toBe('warning')
   })
 })
 
 describe('indent is kept', () => {
-  it('post keeps the first line indent and trims the tail', () => {
+  test('post keeps the first line indent and trims the tail', () => {
     expect(ok(post(emptyState(), { ...base, body: '  indented\n  more\n\n ' }, 1)).item.body).toBe('  indented\n  more')
   })
-  it('update keeps the first line indent', () => {
+  test('update keeps the first line indent', () => {
     const s = ok(post(emptyState(), base, 1)).state
     const r = update(s, 'ac1', { body: '    code\n' })
     if ('error' in r) throw new Error(r.error)
     expect(r.item.body).toBe('    code')
   })
-  it('a whitespace-only body becomes empty', () => {
+  test('a whitespace-only body becomes empty', () => {
     expect(ok(post(emptyState(), { ...base, body: ' \n ' }, 1)).item.body).toBe('')
   })
 })
@@ -282,13 +282,13 @@ describe('history and reopen', () => {
     s = (answer(s, 'ac1', 20) as { state: typeof s }).state
     return s
   }
-  it('lists done items newest-answered first', () => {
+  test('lists done items newest-answered first', () => {
     expect(history(seeded()).map(i => i.id)).toEqual(['ac1', 'ac2'])
     expect(history(emptyState())).toEqual([])
   })
-  it('reopen keeps the id, clears the answer, focuses it and keeps nextId', () => {
+  test('reopen keeps the id, clears the answer, focuses it and keeps nextId', () => {
     const s = seeded()
-    const r = reopen(s, 'ac2', 30)
+    const r = reopen(s, 'ac2')
     if ('error' in r) throw new Error(r.error)
     expect(r.item.id).toBe('ac2')
     expect(r.item.status).toBe('open')
@@ -299,14 +299,14 @@ describe('history and reopen', () => {
     expect(history(r.state).map(i => i.id)).toEqual(['ac1'])
     expect(ok(post(r.state, base, 31)).item.id).toBe('ac4')
   })
-  it('reopen errors on unknown or open ids', () => {
-    expect('error' in reopen(seeded(), 'ac9', 1)).toBe(true)
-    expect('error' in reopen(seeded(), 'ac3', 1)).toBe(true)
+  test('reopen errors on unknown or open ids', () => {
+    expect('error' in reopen(seeded(), 'ac9')).toBe(true)
+    expect('error' in reopen(seeded(), 'ac3')).toBe(true)
   })
-  it('a reopened non-warning stays focused while a warning is open', () => {
+  test('a reopened non-warning stays focused while a warning is open', () => {
     let s = seeded()
     s = ok(post(s, { ...base, type: 'warning', title: 'w' }, 40)).state
-    const r = reopen(s, 'ac2', 50)
+    const r = reopen(s, 'ac2')
     if ('error' in r) throw new Error(r.error)
     expect(focused(r.state)?.id).toBe('ac2')
   })
@@ -314,30 +314,30 @@ describe('history and reopen', () => {
 
 describe('mirrorTurn', () => {
   const tu = (s: ReturnType<typeof emptyState>) => s.items.filter(i => i.turnUpdate)
-  it('posts a turn update on the first call', () => {
+  test('posts a turn update on the first call', () => {
     const s = mirrorTurn(emptyState(), { recap: 'Did it\n\n' }, 5)!
     expect(s.items).toHaveLength(1)
     expect(s.items[0]).toMatchObject({ id: 'ac1', type: 'fyi', title: 'Turn update', body: 'Did it', status: 'open', turnUpdate: true })
   })
-  it('rewrites the same item on the second call', () => {
+  test('rewrites the same item on the second call', () => {
     const a = mirrorTurn(emptyState(), { recap: 'one' }, 5)!
     const b = mirrorTurn(a, { recap: 'two' }, 9)!
     expect(tu(b)).toHaveLength(1)
     expect(tu(b)[0]).toMatchObject({ id: 'ac1', body: 'two', createdAt: 9 })
   })
-  it('posts a fresh turn update after ack', () => {
+  test('posts a fresh turn update after ack', () => {
     const a = mirrorTurn(emptyState(), { recap: 'one' }, 5)!
     const acked = answer(a, 'ac1', 'ack', 6)
     if ('error' in acked) throw new Error(acked.error)
     const b = mirrorTurn(acked.state, { recap: 'two' }, 9)!
     expect(b.items.map(i => [i.id, i.status])).toEqual([['ac1', 'done'], ['ac2', 'open']])
   })
-  it('posts a decision from ask and recap', () => {
+  test('posts a decision from ask and recap', () => {
     const s = mirrorTurn(emptyState(), { ask: ' Ship it? ', recap: 'Did it' }, 5)!
     expect(s.items.find(i => i.type === 'decision')).toMatchObject({ title: 'Ship it?', body: 'Did it', status: 'open' })
     expect(tu(s)).toHaveLength(1)
   })
-  it('rewrites the body of an open decision with the same title', () => {
+  test('rewrites the body of an open decision with the same title', () => {
     const a = mirrorTurn(emptyState(), { ask: 'Ship it?', recap: 'x' }, 1)!
     const b = mirrorTurn(a, { ask: 'Ship it?', recap: 'y' }, 2)!
     const ds = b.items.filter(i => i.type === 'decision')
@@ -345,25 +345,25 @@ describe('mirrorTurn', () => {
     expect(ds[0]!.body).toBe('y')
     expect(b.items).toHaveLength(2)
   })
-  it('cuts a long recap to 10 lines', () => {
+  test('cuts a long recap to 10 lines', () => {
     const recap = Array.from({ length: 15 }, (_, i) => `l${i}`).join('\n')
     expect(mirrorTurn(emptyState(), { ask: 'q', recap }, 1)!.items.every(i => i.body.split('\n').length === 10)).toBe(true)
   })
-  it('without an ask only the turn update exists', () => {
+  test('without an ask only the turn update exists', () => {
     const s = mirrorTurn(emptyState(), { ask: '  ', recap: 'x' }, 1)!
     expect(s.items.map(i => i.type)).toEqual(['fyi'])
   })
 })
 
 describe('focusLine', () => {
-  it('names the focused open item', () => {
+  test('names the focused open item', () => {
     let s = ok(post(emptyState(), { ...base, type: 'decision', title: 'Ship it?' }, 1)).state
     s = ok(post(s, base, 2)).state
     expect(focusLine(s)).toBe('Review card open on ac1 (decision): Ship it?. A question without an id is about this item.')
     expect(focusLine(step(s, 1))).toContain('ac2 (fyi)')
   })
 
-  it('is null when minimised or nothing is open', () => {
+  test('is null when minimised or nothing is open', () => {
     const s = ok(post(emptyState(), base, 1)).state
     expect(focusLine(toggleMinimised(s))).toBeNull()
     expect(focusLine(emptyState())).toBeNull()
@@ -374,16 +374,16 @@ describe('focusLine', () => {
 })
 
 describe('type tags and history line', () => {
-  it('maps each type to its tag', () => {
+  test('maps each type to its tag', () => {
     expect((['decision', 'instruction', 'fyi', 'warning'] as const).map(typeTag)).toEqual(['D', 'I', 'FYI', 'W'])
   })
 
-  it('builds the history heading line from a done item', () => {
+  test('builds the history heading line from a done item', () => {
     const item = { id: 'ac5', type: 'fyi', title: 'History', body: '', blocking: false, status: 'done', answer: 'ack', createdAt: 1 } as const
     expect(historyLine(item)).toBe('history · FYI ac5 ack: History')
   })
 
-  it('tolerates a done item with no answer', () => {
+  test('tolerates a done item with no answer', () => {
     const item = { id: 'ac1', type: 'warning', title: 't', body: '', blocking: false, status: 'done', createdAt: 1 } as const
     expect(historyLine(item)).toBe('history · W ac1: t')
   })
@@ -396,7 +396,7 @@ describe('cm-gr7 regressions', () => {
     return s
   }
 
-  it('a warning posted after a forced focus beats it', () => {
+  test('a warning posted after a forced focus beats it', () => {
     const forced = update(seeded(), 'ac1', { body: 'new' })
     if ('error' in forced) throw new Error(forced.error)
     expect(focused(forced.state)?.id).toBe('ac1')
@@ -404,7 +404,7 @@ describe('cm-gr7 regressions', () => {
     expect(focused(s)?.type).toBe('warning')
   })
 
-  it('a forced focus on a non-warning still wins over an older warning', () => {
+  test('a forced focus on a non-warning still wins over an older warning', () => {
     let s = ok(post(emptyState(), { ...base, type: 'warning', title: 'w' }, 1)).state
     s = ok(post(s, base, 2)).state
     const r = update(s, 'ac2', { body: 'x' })
@@ -412,7 +412,7 @@ describe('cm-gr7 regressions', () => {
     expect(focused(r.state)?.id).toBe('ac2')
   })
 
-  it('post keeps the focus and the forced flag, and un-minimises', () => {
+  test('post keeps the focus and the forced flag, and un-minimises', () => {
     const stepped = step(seeded(), 1)
     const s = ok(post({ ...stepped, minimised: true }, base, 3)).state
     expect(s.focusId).toBe('ac2')
@@ -423,35 +423,35 @@ describe('cm-gr7 regressions', () => {
     expect(ok(post(forced.state, base, 4)).state).toMatchObject({ focusId: 'ac2', focusForced: true })
   })
 
-  it('the wrap_up mirror keeps the person focus', () => {
+  test('the wrap_up mirror keeps the person focus', () => {
     const s = mirrorTurn(step(seeded(), 1), { recap: 'x', ask: 'q?' }, 5)
     expect(focused(s)?.id).toBe('ac2')
   })
 
-  it('reopening an old turn update while another is open drops its turnUpdate flag', () => {
+  test('reopening an old turn update while another is open drops its turnUpdate flag', () => {
     let s = mirrorTurn(emptyState(), { recap: 'one' }, 1)
     const a = answer(s, 'ac1', 2)
     if ('error' in a) throw new Error(a.error)
     s = mirrorTurn(a.state, { recap: 'two' }, 3)
-    const r = reopen(s, 'ac1', 4)
+    const r = reopen(s, 'ac1')
     if ('error' in r) throw new Error(r.error)
     expect(r.item.turnUpdate).toBeUndefined()
     expect(r.state.items.filter(i => i.turnUpdate && i.status === 'open')).toHaveLength(1)
   })
 
-  it('reopening a turn update with no other open one keeps its flag', () => {
+  test('reopening a turn update with no other open one keeps its flag', () => {
     const s = mirrorTurn(emptyState(), { recap: 'one' }, 1)
     const a = answer(s, 'ac1', 2)
     if ('error' in a) throw new Error(a.error)
-    const r = reopen(a.state, 'ac1', 3)
+    const r = reopen(a.state, 'ac1')
     if ('error' in r) throw new Error(r.error)
     expect(r.item.turnUpdate).toBe(true)
   })
 
-  it('reopen adds a reopened line to unread', () => {
+  test('reopen adds a reopened line to unread', () => {
     const a = answer(seeded(), 'ac1', 2)
     if ('error' in a) throw new Error(a.error)
-    const r = reopen(takeAnswers(a.state).state, 'ac1', 3)
+    const r = reopen(takeAnswers(a.state).state, 'ac1')
     if ('error' in r) throw new Error(r.error)
     expect(r.state.unread).toEqual(['ac1 reopened'])
   })
@@ -459,18 +459,18 @@ describe('cm-gr7 regressions', () => {
 
 describe('answerNow (card_answer)', () => {
   const open = () => ok(post(emptyState(), { ...base, type: 'decision', title: 'q' }, 1)).state
-  it('answers with the type word and leaves unread untouched', () => {
+  test('answers with the type word and leaves unread untouched', () => {
     const r = answerNow(open(), 'ac1', undefined, 5)
     if ('error' in r) throw new Error(r.error)
     expect(r.item).toMatchObject({ status: 'done', answer: 'yes', answeredAt: 5 })
     expect(r.state.unread).toEqual([])
   })
-  it('takes an explicit answer and a note', () => {
+  test('takes an explicit answer and a note', () => {
     const r = answerNow(open(), 'ac1', 'ack', 5, 'said so in chat')
     if ('error' in r) throw new Error(r.error)
     expect(r.item).toMatchObject({ answer: 'ack', note: 'said so in chat' })
   })
-  it('errors on unknown and already-done ids', () => {
+  test('errors on unknown and already-done ids', () => {
     expect('error' in answerNow(open(), 'ac9', undefined, 5)).toBe(true)
     const r = answerNow(open(), 'ac1', undefined, 5)
     if ('error' in r) throw new Error(r.error)

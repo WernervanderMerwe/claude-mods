@@ -23,7 +23,11 @@ const TYPE_INFO = {
   warning: { answer: 'ack', label: 'Ack', tag: 'W' },
 } as const satisfies Record<CardItemType, { answer: NonNullable<CardItem['answer']>; label: string; tag: string }>
 
-export const typeTag = (type: CardItemType): string => TYPE_INFO[type].tag
+// Derived from TYPE_INFO so the tool schemas never restate the types.
+export const CARD_TYPES = Object.keys(TYPE_INFO) as CardItemType[]
+export const ANSWER_WORDS = [...new Set(Object.values(TYPE_INFO).map(t => t.answer))] as NonNullable<CardItem['answer']>[]
+
+export const typeTag =(type: CardItemType): string => TYPE_INFO[type].tag
 
 export const answerFor = (type: CardItemType): NonNullable<CardItem['answer']> => TYPE_INFO[type].answer
 export const answerLabel = (type: CardItemType): string => TYPE_INFO[type].label
@@ -51,7 +55,7 @@ function close(state: CardState, id: string, now: number, word?: CardItem['answe
 
 export const answer = (state: CardState, id: string, now: number): Answered => close(state, id, now)
 
-// Werner answered in chat: same close as the button, but Claude already knows, so nothing goes to unread.
+// The person answered in chat: same close as the button, but Claude already knows, so nothing goes to unread.
 export const answerNow = (state: CardState, id: string, word: CardItem['answer'] | undefined, now: number, note?: string): Answered =>
   close(state, id, now, word, note, false)
 
@@ -162,7 +166,6 @@ export const history = (state: CardState): CardItem[] =>
 export function reopen(
   state: CardState,
   id: string,
-  _now: number,
 ): { state: CardState; item: CardItem } | { error: string } {
   const found = state.items.find(i => i.id === id)
   if (!found) return { error: `unknown item ${id}` }
@@ -178,7 +181,7 @@ export function reopen(
       items: state.items.map(i => (i.id === id ? item : i)),
       focusId: id,
       focusForced: true,
-      // Claude hears of it on the next prompt even if the filled "reopen" text is not sent.
+      // Claude hears of it on the next prompt through this unread line.
       unread: [...unreadOf(state), `${id} reopened`],
     },
     item,
@@ -235,9 +238,12 @@ export function collapsedLine(state: CardState): string | null {
   const open = list(state, 'open')
   const item = focused(state)
   if (!item) return null
-  return `${open.indexOf(item) + 1}/${open.length} open · ${typeTag(item.type)} ${item.id}: ${item.title}`
+  return `${open.indexOf(item) + 1}/${open.length} open · ${heading(item)}`
 }
 
-// Heading for an opened history item: tag, id and answer, so it reads like the card it was.
-export const historyLine = (item: CardItem): string =>
-  `history · ${typeTag(item.type)} ${item.id}${item.answer ? ` ${item.answer}` : ''}: ${item.title}`
+// The one heading formatter: tag, id, the answer when there is one, then the title.
+export const heading = (item: CardItem): string =>
+  `${typeTag(item.type)} ${item.id}${item.answer ? ` ${item.answer}` : ''}: ${item.title}`
+
+// Heading for an opened history item, so it reads like the card it was.
+export const historyLine = (item: CardItem): string => `history · ${heading(item)}`

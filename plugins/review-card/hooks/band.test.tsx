@@ -281,8 +281,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`history lists done items newest answered first on ${surface}`, async ($, on) => {
     on('state.get', histState([done('ac1', 5, { title: 'old' }), done('ac2', 9, { title: 'new' })], { open: true }))
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Button', key: 'hist-ac2' }))?.text).toBe('ac2 ack: new')
-    expect((await ui.find({ type: 'Button', key: 'hist-ac1' }))?.text).toBe('ac1 ack: old')
+    expect((await ui.find({ type: 'Button', key: 'hist-ac2' }))?.text).toBe('FYI ac2 ack: new')
+    expect((await ui.find({ type: 'Button', key: 'hist-ac1' }))?.text).toBe('FYI ac1 ack: old')
     await ui.unmount()
   })
 
@@ -315,7 +315,33 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 
-  test(`Reopen fills the prompt box, reopens the item and closes history on ${surface}`, async ($, on) => {
+  test(`Yes on a non-blocking decision submits at once; Ack on an fyi does not on ${surface}`, async ($, on) => {
+    const submits: any[] = []
+    let stored: any = { items: [item('ac1', 'decision', 1)], nextId: 2, unread: [] }
+    on('state.get', () => ({ value: { value: stored, version: 1 } }))
+    on('state.set', (_$, e: any) => {
+      if (e.key === 'items') stored = e.value
+      return { value: undefined }
+    })
+    on('prompt.submit', (_$, e: any) => {
+      submits.push(e)
+      return { text: e.text }
+    })
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'ac1' })
+    await ui.unmount()
+    expect(submits).toHaveLength(1)
+    expect(submits[0].text).toBe('yes ac1')
+
+    stored = { items: [item('ac2', 'fyi', 1)], nextId: 3, unread: [] }
+    const ui2 = await $.ui.mount({ ...BAND, surface })
+    await ui2.press({ key: 'ac2' })
+    await ui2.unmount()
+    expect(submits).toHaveLength(1)
+    expect(stored.items[0]).toMatchObject({ status: 'done', answer: 'ack' })
+  })
+
+  test(`Reopen reopens the item and closes history without touching the prompt box on ${surface}`, async ($, on) => {
     const calls: string[] = []
     let fill: any
     let stored: any = { items: [done('ac1', 5)], nextId: 9, unread: [] }
@@ -339,8 +365,9 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
     await ui.press({ key: 'reopen-ac1' })
     await ui.unmount()
-    expect(calls).toEqual(['fill'])
-    expect(fill.text).toBe('reopen ac1 ')
+    expect(calls).toEqual([])
+    expect(fill).toBeUndefined()
+    expect(stored.unread).toEqual(['ac1 reopened'])
     expect(stored.items[0]).toMatchObject({ id: 'ac1', status: 'open' })
     expect(stored.focusId).toBe('ac1')
     expect(hist.open).toBe(false)

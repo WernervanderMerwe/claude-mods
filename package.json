@@ -2,6 +2,6 @@
   "name": "claude-mods",
   "private": true,
   "type": "module",
-  "scripts": { "test": "vitest run" },
-  "devDependencies": { "typescript": "5.9.3", "vitest": "4.1.12" }
+  "scripts": { "test": "claude plugin test plugins/review-card" },
+  "devDependencies": { "typescript": "5.9.3" }
 }
