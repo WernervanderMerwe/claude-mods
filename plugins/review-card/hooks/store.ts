@@ -18,6 +18,10 @@ const unreadOf = (state: CardState): string[] => state.unread ?? []
 const ANSWERS = { decision: 'yes', instruction: 'done', fyi: 'ack', warning: 'ack' } as const
 const LABELS = { yes: 'Yes', done: 'Done', ack: 'Ack' } as const
 
+const TAGS = { decision: 'D', instruction: 'I', fyi: 'FYI', warning: 'W' } as const
+
+export const typeTag = (type: CardItemType): string => TAGS[type]
+
 export const answerFor = (type: CardItemType): NonNullable<CardItem['answer']> => ANSWERS[type]
 export const answerLabel = (type: CardItemType): string => LABELS[answerFor(type)]
 
@@ -34,6 +38,7 @@ export function answer(
   return {
     state: {
       ...state,
+      ...(state.focusId === id ? { focusForced: false } : {}),
       items: state.items.map(i => (i.id === id ? item : i)),
       unread: [...unreadOf(state), `${id} ${word}`],
     },
@@ -52,11 +57,9 @@ export function post(
   input: PostInput,
   now: number,
 ): { state: CardState; item: CardItem } | { error: string } {
-  const title = input.title.trim()
-  if (!title) return { error: 'title is required' }
-  if (/[\r\n]/.test(title)) return { error: 'title must be one line' }
-  const body = input.body.trim()
-  if (body.split('\n').length > MAX_BODY_LINES) return { error: `body is over ${MAX_BODY_LINES} lines` }
+  const text = cleanText(input.title, input.body)
+  if ('error' in text) return text
+  const { title, body } = text
   if (input.commands && input.type !== 'instruction') return { error: 'commands are only for instruction items' }
 
   const item: CardItem = {
@@ -73,6 +76,36 @@ export function post(
   return { state: { items: [...state.items, item], nextId: state.nextId + 1, unread: unreadOf(state) }, item }
 }
 
+// Every wrap_up call keeps one open "Turn update" fyi (rewritten in place, bumped to fresh) and, with an
+// `ask`, an open decision titled with it (body rewritten when one exists). A long recap is cut, not rejected.
+export function mirrorTurn(state: CardState, input: { ask?: string; recap?: string }, now: number): CardState | null {
+  const body = (input.recap ?? '').trimEnd().split('\n').slice(0, MAX_BODY_LINES).join('\n')
+  const rewrite = (s: CardState, id: string): CardState => ({
+    ...s,
+    items: s.items.map(i => (i.id === id ? { ...i, body, createdAt: now } : i)),
+  })
+  const open = (s: CardState, match: (i: CardItem) => boolean) => s.items.find(i => i.status === 'open' && match(i))
+  let next = state
+
+  const turn = open(next, i => !!i.turnUpdate)
+  if (turn) next = rewrite(next, turn.id)
+  else {
+    const r = post(next, { type: 'fyi', title: 'Turn update', body }, now)
+    if (!('error' in r)) next = { ...r.state, items: r.state.items.map(i => (i.id === r.item.id ? { ...i, turnUpdate: true as const } : i)) }
+  }
+
+  const title = (input.ask ?? '').trim().split(/\r?\n/)[0]?.trim() ?? ''
+  if (title) {
+    const dec = open(next, i => i.type === 'decision' && i.title === title)
+    if (dec) next = rewrite(next, dec.id)
+    else {
+      const r = post(next, { type: 'decision', title, body }, now)
+      if (!('error' in r)) next = r.state
+    }
+  }
+  return next === state ? null : next
+}
+
 // Rewrite an item in place, focus it and expand the card so the new text shows.
 export function update(
   state: CardState,
@@ -82,14 +115,45 @@ export function update(
   const found = state.items.find(i => i.id === id)
   if (!found) return { error: `unknown item ${id}` }
   if (patch.title === undefined && patch.body === undefined) return { error: 'nothing to change' }
-  const title = patch.title === undefined ? found.title : patch.title.trim()
+  const text = cleanText(patch.title ?? found.title, patch.body ?? found.body)
+  if ('error' in text) return text
+  const item: CardItem = { ...found, ...text }
+  const { minimised: _m, ...rest } = state
+  return {
+    state: { ...rest, items: state.items.map(i => (i.id === id ? item : i)), focusId: id, focusForced: true },
+    item,
+  }
+}
+
+// Shared by post and update. Only trailing whitespace goes, so a first-line indent survives.
+function cleanText(rawTitle: string, rawBody: string): { title: string; body: string } | { error: string } {
+  const title = rawTitle.trim()
   if (!title) return { error: 'title is required' }
   if (/[\r\n]/.test(title)) return { error: 'title must be one line' }
-  const body = patch.body === undefined ? found.body : patch.body.trim()
+  const body = rawBody.trimEnd()
   if (body.split('\n').length > MAX_BODY_LINES) return { error: `body is over ${MAX_BODY_LINES} lines` }
-  const item: CardItem = { ...found, title, body }
-  const { minimised: _m, ...rest } = state
-  return { state: { ...rest, items: state.items.map(i => (i.id === id ? item : i)), focusId: id }, item }
+  return { title, body }
+}
+
+// Done items, newest answered first.
+export const history = (state: CardState): CardItem[] =>
+  state.items.filter(i => i.status === 'done').sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0))
+
+// Put a done item back in the open list under the same id, focused over any warning pin.
+export function reopen(
+  state: CardState,
+  id: string,
+  _now: number,
+): { state: CardState; item: CardItem } | { error: string } {
+  const found = state.items.find(i => i.id === id)
+  if (!found) return { error: `unknown item ${id}` }
+  if (found.status !== 'done') return { error: `${id} is not done` }
+  const { answer: _a, answeredAt: _t, ...rest } = found
+  const item: CardItem = { ...rest, status: 'open' }
+  return {
+    state: { ...state, items: state.items.map(i => (i.id === id ? item : i)), focusId: id, focusForced: true },
+    item,
+  }
 }
 
 // Absent means expanded, so state stored by earlier versions still works.
@@ -107,8 +171,10 @@ export function list(state: CardState, status?: CardItem['status']): CardItem[] 
 
 // The item the card shows: the deferred-to one, else the first open item.
 // Pinned: while a warning is open, only warnings can hold focus.
+// A focus forced by update/reopen wins over the pin until the arrows move or the item is answered.
 function candidates(state: CardState): CardItem[] {
   const open = list(state, 'open')
+  if (state.focusForced && open.some(i => i.id === state.focusId)) return open
   const warnings = open.filter(i => i.type === 'warning')
   return warnings.length ? warnings : open
 }
@@ -121,10 +187,10 @@ export function focused(state: CardState): CardItem | undefined {
 // Move focus to the next/previous open item, wrapping. Ordering itself never changes.
 export function step(state: CardState, dir: 1 | -1): CardState {
   const open = candidates(state)
-  if (open.length < 2) return state
+  if (open.length < 2) return state.focusForced ? { ...state, focusForced: false } : state
   const at = open.findIndex(i => i.id === focused(state)?.id)
   const next = open[(at + dir + open.length) % open.length]!
-  return { ...state, focusId: next.id }
+  return { ...state, focusId: next.id, focusForced: false }
 }
 
 // Context for every typed prompt while the card is open and expanded, so a bare question is
@@ -140,5 +206,9 @@ export function collapsedLine(state: CardState): string | null {
   const open = list(state, 'open')
   const item = focused(state)
   if (!item) return null
-  return `${open.indexOf(item) + 1}/${open.length} open · ${item.id}: ${item.title}`
+  return `${open.indexOf(item) + 1}/${open.length} open · ${typeTag(item.type)} ${item.id}: ${item.title}`
 }
+
+// Heading for an opened history item: tag, id and answer, so it reads like the card it was.
+export const historyLine = (item: CardItem): string =>
+  `history · ${typeTag(item.type)} ${item.id}${item.answer ? ` ${item.answer}` : ''}: ${item.title}`

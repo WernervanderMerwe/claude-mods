@@ -24,7 +24,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     }))
 
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/ac4: warning item/)
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/W ac4: warning item/)
     expect(await ui.find({ type: 'Button', key: 'ac4' })).toBeTruthy()
     await ui.unmount()
   })
@@ -79,7 +79,66 @@ for (const surface of ['terminal', 'desktop'] as const) {
   })
 }
 
+const hasKey = (node: any, key: string): boolean =>
+  !!node && typeof node === 'object' && (node.props?.key === key || (node.children ?? []).some((c: any) => hasKey(c, key)))
+
+const stateWith = (items: object[], minimised?: boolean) => () => ({
+  value: { value: { items, nextId: 9, unread: [], ...(minimised === undefined ? {} : { minimised }) }, version: 1 },
+})
+
 for (const surface of ['terminal', 'desktop'] as const) {
+  test(`expanded moves the answer button out of the heading row onto the last body line on ${surface}`, async ($, on) => {
+    on('state.get', stateWith([{ ...item('ac1', 'warning', 1), body: 'first\nlast' }]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const root: any = await ui.find({ type: 'Box' })
+    const heading = root.children[0]
+    const rows = root.children[1].children
+    expect(hasKey(heading, 'ac1')).toBe(false)
+    expect(hasKey(heading, 'expand-ac1')).toBe(true)
+    expect(hasKey(heading, 'toggle')).toBe(true)
+    const last = rows.at(-1)
+    expect(hasKey(last, 'ac1')).toBe(true)
+    expect(last.props.justifyContent).toBe('space-between')
+    expect(last.text ?? JSON.stringify(last)).toMatch(/last/)
+    expect(rows.slice(0, -1).some((r: any) => hasKey(r, 'ac1'))).toBe(false)
+    await ui.unmount()
+  })
+
+  test(`expanded instruction puts the answer button after the last Copy on ${surface}`, async ($, on) => {
+    on('state.get', stateWith([{ ...item('ac1', 'instruction', 1), body: 'b', commands: ['ls', 'pwd'] }]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const root: any = await ui.find({ type: 'Box' })
+    const heading = root.children[0]
+    const rows = root.children[1].children
+    expect(hasKey(heading, 'ac1')).toBe(false)
+    const last = rows.at(-1)
+    expect(hasKey(last, 'copy-1')).toBe(true)
+    expect(hasKey(last, 'ac1')).toBe(true)
+    expect(rows.slice(0, -1).some((r: any) => hasKey(r, 'ac1'))).toBe(false)
+    await ui.unmount()
+  })
+
+  test(`expanded with no body or commands gives the answer button its own row on ${surface}`, async ($, on) => {
+    on('state.get', stateWith([item('ac1', 'fyi', 1)]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const root: any = await ui.find({ type: 'Box' })
+    const heading = root.children[0]
+    const rows = root.children[1].children
+    expect(hasKey(heading, 'ac1')).toBe(false)
+    expect(rows).toHaveLength(1)
+    expect(hasKey(rows[0], 'ac1')).toBe(true)
+    await ui.unmount()
+  })
+
+  test(`minimised keeps the answer button in the heading row on ${surface}`, async ($, on) => {
+    on('state.get', stateWith([{ ...item('ac1', 'warning', 1), body: 'x' }], true))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    const root: any = await ui.find({ type: 'Box' })
+    expect(hasKey(root.children[0], 'ac1')).toBe(true)
+    expect(root.children).toHaveLength(1)
+    await ui.unmount()
+  })
+
   test(`chevron points up when minimised, down when expanded on ${surface}`, async ($, on) => {
     let minimised = true
     on('state.get', () => withBody(minimised))
@@ -167,4 +226,148 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect((await after.find({ type: 'Button', key: 'copy-1' }))?.text).toBe('Copy')
     await after.unmount()
   })
+
+  test(`a Copied mark follows the command text, not its position on ${surface}`, async ($, on) => {
+    on('state.get', (_$, e: any) =>
+      e.key === 'copied'
+        ? { value: { value: { id: 'ac1', command: 'ls -la', token: 1 }, version: 1 } }
+        : {
+            value: {
+              value: { items: [{ ...item('ac1', 'instruction', 1), commands: ['pwd', 'ls -la'] }], nextId: 2, unread: [] },
+              version: 1,
+            },
+          },
+    )
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect((await ui.find({ type: 'Button', key: 'copy-0' }))?.text).toBe('Copy')
+    expect((await ui.find({ type: 'Button', key: 'copy-1' }))?.text).toBe('Copied ✓')
+    await ui.unmount()
+  })
 }
+
+const done = (id: string, answeredAt: number, extra: object = {}) => ({
+  ...item(id, 'fyi', 1), status: 'done', answer: 'ack', answeredAt, ...extra,
+})
+
+const histState = (items: object[], hist?: object) => (_$: unknown, e: any) =>
+  e.key === 'history'
+    ? { value: { value: hist ?? { open: false }, version: 1 } }
+    : { value: { value: { items, nextId: 9, unread: [] }, version: 1 } }
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`with 0 open the band shows 0 open and a History button on ${surface}`, async ($, on) => {
+    on('state.get', histState([done('ac1', 5)]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Text', text: /0 open/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'history' })).toBeTruthy()
+    await ui.unmount()
+  })
+
+  test(`no items at all draws nothing on ${surface}`, async ($, on) => {
+    on('state.get', histState([]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Button', key: 'history' })).toBeFalsy()
+    await ui.unmount()
+  })
+
+  test(`History button is present beside the open item on ${surface}`, async ($, on) => {
+    on('state.get', histState([item('ac2', 'fyi', 2), done('ac1', 5)]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Button', key: 'history' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'hist-ac1' })).toBeFalsy()
+    await ui.unmount()
+  })
+
+  test(`history lists done items newest answered first on ${surface}`, async ($, on) => {
+    on('state.get', histState([done('ac1', 5, { title: 'old' }), done('ac2', 9, { title: 'new' })], { open: true }))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect((await ui.find({ type: 'Button', key: 'hist-ac2' }))?.text).toBe('ac2 ack: new')
+    expect((await ui.find({ type: 'Button', key: 'hist-ac1' }))?.text).toBe('ac1 ack: old')
+    await ui.unmount()
+  })
+
+  test(`an opened history item shows its card form with Reopen and Back on ${surface}`, async ($, on) => {
+    on(
+      'state.get',
+      histState([done('ac1', 5, { title: 'old', body: 'the old body', type: 'instruction', commands: ['ls'] })], {
+        open: true,
+        itemId: 'ac1',
+      }),
+    )
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Text', text: /the old body/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /ls/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'reopen-ac1' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'hist-back' })).toBeTruthy()
+    await ui.unmount()
+  })
+
+  test(`an opened history item takes over the heading and hides the open item's answer on ${surface}`, async ($, on) => {
+    on(
+      'state.get',
+      histState([item('ac2', 'decision', 2), done('ac1', 5, { title: 'old' })], { open: true, itemId: 'ac1' }),
+    )
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect((await ui.find({ type: 'Text' }))?.text).toBe('history · FYI ac1 ack: old')
+    expect(await ui.find({ type: 'Button', key: 'ac2' })).toBeFalsy()
+    expect(await ui.find({ type: 'Button', key: 'expand-ac2' })).toBeFalsy()
+    expect(await ui.find({ type: 'Button', key: 'reopen-ac1' })).toBeTruthy()
+    await ui.unmount()
+  })
+
+  test(`Reopen fills the prompt box, reopens the item and closes history on ${surface}`, async ($, on) => {
+    const calls: string[] = []
+    let fill: any
+    let stored: any = { items: [done('ac1', 5)], nextId: 9, unread: [] }
+    let hist: any = { open: true, itemId: 'ac1' }
+    on('state.get', (_$, e: any) => ({ value: { value: e.key === 'history' ? hist : stored, version: 1 } }))
+    on('state.set', (_$, e: any) => {
+      if (e.key === 'history') hist = e.value
+      else stored = e.value
+      return { value: undefined }
+    })
+    on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+    on('prompt.fill', (_$, e: any) => {
+      calls.push('fill')
+      fill = e
+      return { isFilled: true, text: e.text, cursor: e.text.length }
+    })
+    on('prompt.submit', () => {
+      calls.push('submit')
+      return { value: {} }
+    })
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'reopen-ac1' })
+    await ui.unmount()
+    expect(calls).toEqual(['fill'])
+    expect(fill.text).toBe('reopen ac1 ')
+    expect(stored.items[0]).toMatchObject({ id: 'ac1', status: 'open' })
+    expect(stored.focusId).toBe('ac1')
+    expect(hist.open).toBe(false)
+  })
+}
+
+test('a wrap_up with an ask leaves a decision on the card', async ($, on) => {
+  let stored: any = { items: [], nextId: 1, unread: [] }
+  on('state.get', () => ({ value: { value: stored, version: 1 } }))
+  on('state.set', (_$, e: any) => {
+    if (e.key === 'items') stored = e.value
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: {} }))
+  const r: any = await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing', ask: 'Ship it?' } as any)
+  expect(r.result).toEqual({})
+  expect(stored.items.find((i: any) => i.type === 'decision')).toMatchObject({ title: 'Ship it?', body: 'Did the thing', status: 'open' })
+})
+
+test('a wrap_up without an ask leaves a Turn update fyi', async ($, on) => {
+  let stored: any = { items: [], nextId: 1, unread: [] }
+  on('state.get', () => ({ value: { value: stored, version: 1 } }))
+  on('state.set', (_$, e: any) => {
+    if (e.key === 'items') stored = e.value
+    return { value: undefined }
+  })
+  on('tool.call', () => ({ result: {} }))
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing' } as any)
+  expect(stored.items[0]).toMatchObject({ type: 'fyi', title: 'Turn update', body: 'Did the thing', status: 'open' })
+})

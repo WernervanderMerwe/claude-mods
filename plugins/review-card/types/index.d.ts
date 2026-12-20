@@ -11,13 +11,17 @@ export type CardItem = {
   answer?: 'yes' | 'ack' | 'done'
   createdAt: number
   answeredAt?: number
+  turnUpdate?: true
 }
 
 // `unread` is absent in state persisted by earlier versions; the store treats that as [].
-export type CardState = { items: CardItem[]; nextId: number; unread: string[]; focusId?: string; minimised?: boolean }
+export type CardState = { items: CardItem[]; nextId: number; unread: string[]; focusId?: string; focusForced?: boolean; minimised?: boolean }
+
+export type CopiedMark = { id: string; command: string; token: number }
+export type HistoryView = { open: boolean; itemId?: string }
 
 declare module 'claude-code' {
   interface PluginState {
-    'review-card': { items: CardState; copied: { id: string; index: number } | null }
+    'review-card': { items: CardState; copied: CopiedMark | null; history: HistoryView }
   }
 }
