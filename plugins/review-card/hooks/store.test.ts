@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, step, takeAnswers, toggleMinimised, isMinimised } from './store'
+import { answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, step, update, takeAnswers, toggleMinimised, isMinimised, focusLine } from './store'
 
 const ok = (r: ReturnType<typeof post>) => {
   if ('error' in r) throw new Error(r.error)
@@ -165,5 +165,83 @@ describe('card store', () => {
   it('posting expands the card again', () => {
     const m = toggleMinimised(ok(post(emptyState(), base, 1)).state)
     expect(isMinimised(ok(post(m, base, 2)).state)).toBe(false)
+  })
+})
+
+describe('warnings stay pinned', () => {
+  const build = () => {
+    let s = emptyState()
+    s = ok(post(s, { ...base, title: 'f1' }, 1)).state
+    s = ok(post(s, { ...base, type: 'warning', title: 'w1' }, 2)).state
+    s = ok(post(s, { ...base, type: 'warning', title: 'w2' }, 3)).state
+    return s
+  }
+
+  it('step cycles among open warnings only and focused stays a warning', () => {
+    let s = build()
+    expect(focused(s)?.title).toBe('w1')
+    s = step(s, 1)
+    expect(focused(s)?.title).toBe('w2')
+    s = step(s, 1)
+    expect(focused(s)?.title).toBe('w1')
+    expect(focused({ ...s, focusId: 'ac1' })?.type).toBe('warning')
+  })
+
+  it('releases after the warnings are acked', () => {
+    let s = build()
+    s = (answer(s, 'ac2', 5) as { state: typeof s }).state
+    s = (answer(s, 'ac3', 6) as { state: typeof s }).state
+    expect(focused(s)?.id).toBe('ac1')
+  })
+})
+
+describe('body trimming', () => {
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `l${i}`).join('\n')
+  it('accepts 10 lines plus a trailing newline and stores it trimmed', () => {
+    const r = ok(post(emptyState(), { ...base, body: lines(10) + '\n\n ' }, 1))
+    expect(r.item.body).toBe(lines(10))
+  })
+  it('rejects 11 lines', () => {
+    expect('error' in post(emptyState(), { ...base, body: lines(11) + '\n' }, 1)).toBe(true)
+  })
+})
+
+describe('update', () => {
+  const seeded = () => {
+    let s = ok(post(emptyState(), { ...base, title: 'a' }, 1)).state
+    s = ok(post(s, { ...base, title: 'b' }, 2)).state
+    return { ...s, minimised: true }
+  }
+  it('rewrites in place, focuses it and un-minimises', () => {
+    const r = update(seeded(), 'ac2', { body: 'new body\n', title: 'B2' })
+    if ('error' in r) throw new Error(r.error)
+    expect(r.item).toMatchObject({ id: 'ac2', title: 'B2', body: 'new body' })
+    expect(r.state.items.map(i => i.id)).toEqual(['ac1', 'ac2'])
+    expect(r.state.focusId).toBe('ac2')
+    expect(isMinimised(r.state)).toBe(false)
+  })
+  it('errors on unknown id, empty patch, long body, bad title', () => {
+    expect('error' in update(seeded(), 'ac9', { body: 'x' })).toBe(true)
+    expect('error' in update(seeded(), 'ac1', {})).toBe(true)
+    expect('error' in update(seeded(), 'ac1', { body: Array(11).fill('x').join('\n') })).toBe(true)
+    expect('error' in update(seeded(), 'ac1', { title: 'a\nb' })).toBe(true)
+  })
+})
+
+describe('focusLine', () => {
+  it('names the focused open item', () => {
+    let s = ok(post(emptyState(), { ...base, type: 'decision', title: 'Ship it?' }, 1)).state
+    s = ok(post(s, base, 2)).state
+    expect(focusLine(s)).toBe('Review card open on ac1 (decision): Ship it?. A question without an id is about this item.')
+    expect(focusLine(step(s, 1))).toContain('ac2 (fyi)')
+  })
+
+  it('is null when minimised or nothing is open', () => {
+    const s = ok(post(emptyState(), base, 1)).state
+    expect(focusLine(toggleMinimised(s))).toBeNull()
+    expect(focusLine(emptyState())).toBeNull()
+    const done = answer(s, 'ac1', 2)
+    if ('error' in done) throw new Error(done.error)
+    expect(focusLine(done.state)).toBeNull()
   })
 })

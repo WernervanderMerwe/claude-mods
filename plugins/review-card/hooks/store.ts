@@ -55,14 +55,15 @@ export function post(
   const title = input.title.trim()
   if (!title) return { error: 'title is required' }
   if (/[\r\n]/.test(title)) return { error: 'title must be one line' }
-  if (input.body.split('\n').length > MAX_BODY_LINES) return { error: `body is over ${MAX_BODY_LINES} lines` }
+  const body = input.body.trim()
+  if (body.split('\n').length > MAX_BODY_LINES) return { error: `body is over ${MAX_BODY_LINES} lines` }
   if (input.commands && input.type !== 'instruction') return { error: 'commands are only for instruction items' }
 
   const item: CardItem = {
     id: `ac${state.nextId}`,
     type: input.type,
     title,
-    body: input.body,
+    body,
     ...(input.commands ? { commands: input.commands } : {}),
     blocking: input.blocking ?? false,
     status: 'open',
@@ -70,6 +71,25 @@ export function post(
   }
   // A new item expands the card again: the rebuilt state carries no `minimised`.
   return { state: { items: [...state.items, item], nextId: state.nextId + 1, unread: unreadOf(state) }, item }
+}
+
+// Rewrite an item in place, focus it and expand the card so the new text shows.
+export function update(
+  state: CardState,
+  id: string,
+  patch: { title?: string; body?: string },
+): { state: CardState; item: CardItem } | { error: string } {
+  const found = state.items.find(i => i.id === id)
+  if (!found) return { error: `unknown item ${id}` }
+  if (patch.title === undefined && patch.body === undefined) return { error: 'nothing to change' }
+  const title = patch.title === undefined ? found.title : patch.title.trim()
+  if (!title) return { error: 'title is required' }
+  if (/[\r\n]/.test(title)) return { error: 'title must be one line' }
+  const body = patch.body === undefined ? found.body : patch.body.trim()
+  if (body.split('\n').length > MAX_BODY_LINES) return { error: `body is over ${MAX_BODY_LINES} lines` }
+  const item: CardItem = { ...found, title, body }
+  const { minimised: _m, ...rest } = state
+  return { state: { ...rest, items: state.items.map(i => (i.id === id ? item : i)), focusId: id }, item }
 }
 
 // Absent means expanded, so state stored by earlier versions still works.
@@ -86,18 +106,34 @@ export function list(state: CardState, status?: CardItem['status']): CardItem[] 
 }
 
 // The item the card shows: the deferred-to one, else the first open item.
-export function focused(state: CardState): CardItem | undefined {
+// Pinned: while a warning is open, only warnings can hold focus.
+function candidates(state: CardState): CardItem[] {
   const open = list(state, 'open')
+  const warnings = open.filter(i => i.type === 'warning')
+  return warnings.length ? warnings : open
+}
+
+export function focused(state: CardState): CardItem | undefined {
+  const open = candidates(state)
   return open.find(i => i.id === state.focusId) ?? open[0]
 }
 
 // Move focus to the next/previous open item, wrapping. Ordering itself never changes.
 export function step(state: CardState, dir: 1 | -1): CardState {
-  const open = list(state, 'open')
+  const open = candidates(state)
   if (open.length < 2) return state
   const at = open.findIndex(i => i.id === focused(state)?.id)
   const next = open[(at + dir + open.length) % open.length]!
   return { ...state, focusId: next.id }
+}
+
+// Context for every typed prompt while the card is open and expanded, so a bare question is
+// read as being about the shown item. Null when minimised or nothing is open.
+export function focusLine(state: CardState): string | null {
+  if (isMinimised(state)) return null
+  const item = focused(state)
+  if (!item) return null
+  return `Review card open on ${item.id} (${item.type}): ${item.title}. A question without an id is about this item.`
 }
 
 export function collapsedLine(state: CardState): string | null {

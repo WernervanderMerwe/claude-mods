@@ -18,6 +18,6 @@ export type CardState = { items: CardItem[]; nextId: number; unread: string[]; f
 
 declare module 'claude-code' {
   interface PluginState {
-    'review-card': { items: CardState }
+    'review-card': { items: CardState; copied: { id: string; index: number } | null }
   }
 }

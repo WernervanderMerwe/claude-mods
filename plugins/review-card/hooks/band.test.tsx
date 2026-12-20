@@ -78,3 +78,93 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await shown.unmount()
   })
 }
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`chevron points up when minimised, down when expanded on ${surface}`, async ($, on) => {
+    let minimised = true
+    on('state.get', () => withBody(minimised))
+    const min = await $.ui.mount({ ...BAND, surface })
+    expect((await min.find({ type: 'Button', key: 'toggle' }))?.text).toBe('⌃')
+    await min.unmount()
+    minimised = false
+    const open = await $.ui.mount({ ...BAND, surface })
+    expect((await open.find({ type: 'Button', key: 'toggle' }))?.text).toBe('⌄')
+    await open.unmount()
+  })
+
+  test(`Expand fills the prompt box instead of submitting on ${surface}`, async ($, on) => {
+    const calls: string[] = []
+    let fill: any
+    on('state.get', () => withBody())
+    on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
+    on('prompt.fill', (_$, e: any) => {
+      calls.push('fill')
+      fill = e
+      return { isFilled: true, text: e.text, cursor: e.text.length }
+    })
+    on('prompt.submit', () => {
+      calls.push('submit')
+      return { value: {} }
+    })
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'expand-ac1' })
+    await ui.unmount()
+    expect(calls).toEqual(['fill'])
+    expect(fill.text).toMatch(/expand ac1 $/)
+  })
+
+  for (const type of ['decision', 'instruction', 'fyi', 'warning']) {
+    test(`${type} item has an Expand button on ${surface}`, async ($, on) => {
+      on('state.get', () => ({
+        value: { value: { items: [item('ac1', type, 1)], nextId: 2, unread: [] }, version: 1 },
+      }))
+      const ui = await $.ui.mount({ ...BAND, surface })
+      expect(await ui.find({ type: 'Button', key: 'expand-ac1' })).toBeTruthy()
+      await ui.unmount()
+    })
+  }
+
+  test(`instruction commands each get a Copy button on ${surface}`, async ($, on) => {
+    on('state.get', () => ({
+      value: {
+        value: {
+          items: [{ ...item('ac1', 'instruction', 1), commands: ['ls -la', 'pwd'] }],
+          nextId: 2,
+          unread: [],
+        },
+        version: 1,
+      },
+    }))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Button', key: 'copy-0' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'copy-1' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'copy-2' })).toBeFalsy()
+    await ui.unmount()
+  })
+
+  test(`pressing Copy marks only that button Copied on ${surface}`, async ($, on) => {
+    let copied: unknown = null
+    on('state.get', (_$, e: any) =>
+      e.key === 'copied'
+        ? { value: { value: copied, version: 1 } }
+        : {
+            value: {
+              value: { items: [{ ...item('ac1', 'instruction', 1), commands: ['ls -la', 'pwd'] }], nextId: 2, unread: [] },
+              version: 1,
+            },
+          },
+    )
+    on('ui.copy', () => ({ value: undefined }))
+    on('state.set', (_$, e: any) => {
+      if (e.key === 'copied') copied = e.value
+      return { value: undefined }
+    })
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'copy-0' })
+    await ui.unmount()
+    const after = await $.ui.mount({ ...BAND, surface })
+    expect((await after.find({ type: 'Button', key: 'copy-0' }))?.text).toBe('Copied ✓')
+    expect((await after.find({ type: 'Button', key: 'copy-1' }))?.text).toBe('Copy')
+    await after.unmount()
+  })
+}
