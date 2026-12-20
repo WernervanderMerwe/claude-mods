@@ -1,0 +1,1 @@
+{ "name": "review-card", "version": "0.1.0", "description": "A review card above the prompt where Claude posts items for you", "types": "./types/index.d.ts" }
