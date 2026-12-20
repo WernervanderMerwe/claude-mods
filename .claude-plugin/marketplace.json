@@ -1,0 +1,11 @@
+{
+  "name": "claude-mods",
+  "owner": { "name": "Werner" },
+  "plugins": [
+    {
+      "name": "review-card",
+      "source": "./plugins/review-card",
+      "description": "Pinned card above the prompt for decisions, instructions, warnings and turn updates"
+    }
+  ]
+}
