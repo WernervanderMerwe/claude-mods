@@ -6,6 +6,7 @@ export type PostInput = {
   body: string
   commands?: string[]
   blocking?: boolean
+  last?: boolean
 }
 
 export const MAX_BODY_LINES = 10
@@ -82,25 +83,40 @@ export function post(
     body,
     ...(input.commands ? { commands: input.commands } : {}),
     blocking: input.blocking ?? false,
+    ...(input.last ? { last: true as const } : {}),
     status: 'open',
     createdAt: now,
   }
-  // A new item expands the card again (no `minimised`) but keeps the focus. A new warning pins the card
-  // to warnings, so it also ends any forced focus set before it.
+  // A new item expands the card again (no `minimised`) but keeps the focus, except off a `last`
+  // item, which must not stay in front of it. A new warning shows first, so it ends any forced
+  // focus set before it.
+  const shown = focused(state)
+  const offLast = !input.last && shown?.last === true && shown.type !== 'warning'
   const { minimised: _m, ...rest } = state
   const next: CardState = {
     ...rest,
     items: [...state.items, item],
     nextId: state.nextId + 1,
     unread: unreadOf(state),
+    ...(offLast ? { focusId: item.id } : {}),
     ...(input.type === 'warning' ? { focusForced: false } : {}),
   }
   return { state: next, item }
 }
 
-// Every wrap_up call keeps one open "Turn update" fyi (rewritten in place, bumped to fresh) and, with an
-// `ask`, an open decision titled with it (body rewritten when one exists). A long recap is cut, not rejected.
-export function mirrorTurn(state: CardState, input: { ask?: string; recap?: string }, now: number): CardState {
+// Titles that differ only in case, outer space or trailing punctuation name the same decision.
+const titleKey = (title: string): string => title.trim().replace(/[\s.,;:!?…]+$/, '').toLowerCase()
+
+// A wrap_up with an `ask` keeps an open decision titled with it. Its body follows the recap only while
+// it is still the mirror's own (`mirrored`), so a card_post or card_update body is never overwritten. Without
+// an ask, and when Claude wrote no card items this turn (`cardWritten`), it keeps one open "Turn update"
+// fyi (rewritten in place, bumped to fresh). Otherwise the turn update would repeat the items or the
+// decision. A long recap is cut, not rejected.
+export function mirrorTurn(
+  state: CardState,
+  input: { ask?: string; recap?: string; cardWritten?: boolean },
+  now: number,
+): CardState {
   const body = (input.recap ?? '').trimEnd().split('\n').slice(0, MAX_BODY_LINES).join('\n')
   const rewrite = (s: CardState, id: string): CardState => ({
     ...s,
@@ -112,19 +128,28 @@ export function mirrorTurn(state: CardState, input: { ask?: string; recap?: stri
     const r = post(s, { type, title, body }, now) as { state: CardState; item: CardItem }
     return { state: r.state, id: r.item.id }
   }
+  const flag = (s: CardState, id: string, mark: Pick<CardItem, 'turnUpdate' | 'mirrored'>): CardState => ({
+    ...s,
+    items: s.items.map(i => (i.id === id ? { ...i, ...mark } : i)),
+  })
   let next = state
-
-  const turn = open(next, i => !!i.turnUpdate)
-  if (turn) next = rewrite(next, turn.id)
-  else {
-    const r = add(next, 'fyi', 'Turn update')
-    next = { ...r.state, items: r.state.items.map(i => (i.id === r.id ? { ...i, turnUpdate: true as const } : i)) }
-  }
 
   const title = (input.ask ?? '').trim().split(/\r?\n/)[0]?.trim() ?? ''
   if (title) {
-    const dec = open(next, i => i.type === 'decision' && i.title === title)
-    next = dec ? rewrite(next, dec.id) : add(next, 'decision', title).state
+    const dec = open(next, i => i.type === 'decision' && titleKey(i.title) === titleKey(title))
+    if (dec) {
+      if (dec.mirrored) next = rewrite(next, dec.id)
+    } else {
+      const r = add(next, 'decision', title)
+      next = flag(r.state, r.id, { mirrored: true })
+    }
+  } else if (!input.cardWritten) {
+    const turn = open(next, i => !!i.turnUpdate)
+    if (turn) next = rewrite(next, turn.id)
+    else {
+      const r = add(next, 'fyi', 'Turn update')
+      next = flag(r.state, r.id, { turnUpdate: true })
+    }
   }
   return next
 }
@@ -140,7 +165,9 @@ export function update(
   if (patch.title === undefined && patch.body === undefined) return { error: 'nothing to change' }
   const text = cleanText(patch.title ?? found.title, patch.body ?? found.body)
   if ('error' in text) return text
-  const item: CardItem = { ...found, ...text }
+  // A body given here is Claude's own, so the wrap_up mirror stops refreshing it.
+  const { mirrored: _r, ...own } = found
+  const item: CardItem = { ...(patch.body === undefined ? found : own), ...text }
   const { minimised: _m, ...rest } = state
   return {
     state: { ...rest, items: state.items.map(i => (i.id === id ? item : i)), focusId: id, focusForced: true },
@@ -162,7 +189,7 @@ function cleanText(rawTitle: string, rawBody: string): { title: string; body: st
 export const history = (state: CardState): CardItem[] =>
   state.items.filter(i => i.status === 'done').sort((a, b) => (b.answeredAt ?? 0) - (a.answeredAt ?? 0))
 
-// Put a done item back in the open list under the same id, focused over any warning pin.
+// Put a done item back in the open list under the same id, shown even while a warning is open.
 export function reopen(
   state: CardState,
   id: string,
@@ -193,36 +220,32 @@ export const isMinimised = (state: CardState): boolean => state.minimised === tr
 
 export const toggleMinimised = (state: CardState): CardState => ({ ...state, minimised: !isMinimised(state) })
 
-// Open items: warnings first, then oldest first. Other statuses keep posting order.
+// Open items: warnings first, then the rest, then `last` items; oldest first within each. Other statuses
+// keep posting order.
 export function list(state: CardState, status?: CardItem['status']): CardItem[] {
   const items = status ? state.items.filter(i => i.status === status) : [...state.items]
   if (status !== 'open') return items
-  const rank = (i: CardItem) => (i.type === 'warning' ? 0 : 1)
+  const rank = (i: CardItem) => (i.type === 'warning' ? 0 : i.last ? 2 : 1)
   return items.sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt)
 }
 
-// The item the card shows: the deferred-to one, else the first open item.
-// Pinned: while a warning is open, only warnings can hold focus.
-// A focus forced by update/reopen wins over the pin until the arrows move or the item is answered.
-function candidates(state: CardState): CardItem[] {
-  const open = list(state, 'open')
-  if (state.focusForced && open.some(i => i.id === state.focusId)) return open
-  const warnings = open.filter(i => i.type === 'warning')
-  return warnings.length ? warnings : open
-}
-
+// The item the card shows: the focused one, else the first open item.
+// An open warning shows first until something moves the card on purpose (`focusForced`): the arrows,
+// an update or a reopen. A new warning, or answering the item, ends that.
 export function focused(state: CardState): CardItem | undefined {
-  const open = candidates(state)
-  return open.find(i => i.id === state.focusId) ?? open[0]
+  const open = list(state, 'open')
+  const held = open.find(i => i.id === state.focusId)
+  if (held && (state.focusForced || held.type === 'warning' || open[0]!.type !== 'warning')) return held
+  return open[0]
 }
 
-// Move focus to the next/previous open item, wrapping. Ordering itself never changes.
+// Move focus to the next/previous open item, wrapping. Reaches every open item, warnings included.
 export function step(state: CardState, dir: 1 | -1): CardState {
-  const open = candidates(state)
-  if (open.length < 2) return state.focusForced ? { ...state, focusForced: false } : state
+  const open = list(state, 'open')
+  if (open.length < 2) return state
   const at = open.findIndex(i => i.id === focused(state)?.id)
   const next = open[(at + dir + open.length) % open.length]!
-  return { ...state, focusId: next.id, focusForced: false }
+  return { ...state, focusId: next.id, focusForced: true }
 }
 
 // Context for every typed prompt while the card is open and expanded, so a bare question is

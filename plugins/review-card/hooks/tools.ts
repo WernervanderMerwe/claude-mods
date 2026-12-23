@@ -21,6 +21,7 @@ export const registerTools: Register = on => {
           body: { type: 'string' },
           commands: { type: 'array', items: { type: 'string' } },
           blocking: { type: 'boolean' },
+          last: { type: 'boolean', description: 'Keep this item after every other open item, whatever is posted later. For the closing code review. Ignored on warnings.' },
         },
         required: ['type', 'title', 'body'],
       },
@@ -70,11 +71,12 @@ export const registerTools: Register = on => {
       body?: string
       commands?: string[]
       blocking?: boolean
+      last?: boolean
     }
     if (!input.type || !CARD_TYPES.includes(input.type)) return { deny: `type must be one of ${CARD_TYPES.join(', ')}` }
     const result = post(
       await read($, card),
-      { type: input.type, title: String(input.title ?? ''), body: String(input.body ?? ''), commands: input.commands, blocking: input.blocking },
+      { type: input.type, title: String(input.title ?? ''), body: String(input.body ?? ''), commands: input.commands, blocking: input.blocking, last: input.last },
       Date.now(),
     )
     if ('error' in result) return { deny: result.error }

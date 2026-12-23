@@ -168,7 +168,7 @@ describe('card store', () => {
   })
 })
 
-describe('warnings stay pinned', () => {
+describe('warnings show first', () => {
   const build = () => {
     let s = emptyState()
     s = ok(post(s, { ...base, title: 'f1' }, 1)).state
@@ -177,14 +177,34 @@ describe('warnings stay pinned', () => {
     return s
   }
 
-  test('step cycles among open warnings only and focused stays a warning', () => {
+  test('the arrows reach every open item, warnings first, both ways', () => {
     let s = build()
+    const seen = [focused(s)?.title]
+    for (let i = 0; i < 3; i++) seen.push(focused((s = step(s, 1)))?.title)
+    expect(seen).toEqual(['w1', 'w2', 'f1', 'w1'])
+    expect(focused(step(build(), -1))?.title).toBe('f1')
+  })
+
+  test('the arrows still move with a single warning open', () => {
+    let s = ok(post(emptyState(), { ...base, title: 'f1' }, 1)).state
+    s = ok(post(s, { ...base, type: 'warning', title: 'w1' }, 2)).state
     expect(focused(s)?.title).toBe('w1')
     s = step(s, 1)
-    expect(focused(s)?.title).toBe('w2')
-    s = step(s, 1)
-    expect(focused(s)?.title).toBe('w1')
-    expect(focused({ ...s, focusId: 'ac1' })?.type).toBe('warning')
+    expect(focused(s)?.title).toBe('f1')
+    expect(focused(step(s, 1))?.title).toBe('w1')
+  })
+
+  test('a new warning takes the card back after the person stepped away', () => {
+    const away = step(build(), -1)
+    expect(focused(away)?.title).toBe('f1')
+    const s = ok(post(away, { ...base, type: 'warning', title: 'w3' }, 4)).state
+    expect(focused(s)?.type).toBe('warning')
+  })
+
+  test('answering an item stepped to goes back to the open warning', () => {
+    const r = answer(step(build(), -1), 'ac1', 9)
+    if ('error' in r) throw new Error(r.error)
+    expect(focused(r.state)?.title).toBe('w1')
   })
 
   test('releases after the warnings are acked', () => {
@@ -228,7 +248,7 @@ describe('update', () => {
   })
 })
 
-describe('update focus beats warning pinning', () => {
+describe('an updated item shows while a warning is open', () => {
   const build = () => {
     let s = ok(post(emptyState(), { ...base, title: 'f1' }, 1)).state
     s = ok(post(s, { ...base, type: 'warning', title: 'w1' }, 2)).state
@@ -243,10 +263,9 @@ describe('update focus beats warning pinning', () => {
   test('shows an updated non-warning while a warning is open', () => {
     expect(focused(upd(build(), 'ac1'))?.id).toBe('ac1')
   })
-  test('the arrows release it back to the warnings', () => {
-    const s = step(upd(build(), 'ac1'), 1)
-    expect(focused(s)?.type).toBe('warning')
-    expect(focused({ ...s, focusId: 'ac1' })?.type).toBe('warning')
+  test('the arrows step on from it', () => {
+    expect(focused(step(upd(build(), 'ac1'), 1))?.title).toBe('w1')
+    expect(focused(step(upd(build(), 'ac1'), -1))?.title).toBe('w2')
   })
   test('answering the item releases it', () => {
     const r = answer(upd(build(), 'ac1'), 'ac1', 9)
@@ -332,10 +351,10 @@ describe('mirrorTurn', () => {
     const b = mirrorTurn(acked.state, { recap: 'two' }, 9)!
     expect(b.items.map(i => [i.id, i.status])).toEqual([['ac1', 'done'], ['ac2', 'open']])
   })
-  test('posts a decision from ask and recap', () => {
-    const s = mirrorTurn(emptyState(), { ask: ' Ship it? ', recap: 'Did it' }, 5)!
-    expect(s.items.find(i => i.type === 'decision')).toMatchObject({ title: 'Ship it?', body: 'Did it', status: 'open' })
-    expect(tu(s)).toHaveLength(1)
+  test('an ask posts the decision, trimmed, with the recap and no turn update', () => {
+    const s = mirrorTurn(emptyState(), { ask: ' Ship it? ', recap: 'Did it' }, 5)
+    expect(s.items).toHaveLength(1)
+    expect(s.items[0]).toMatchObject({ type: 'decision', title: 'Ship it?', body: 'Did it', status: 'open' })
   })
   test('rewrites the body of an open decision with the same title', () => {
     const a = mirrorTurn(emptyState(), { ask: 'Ship it?', recap: 'x' }, 1)!
@@ -343,15 +362,64 @@ describe('mirrorTurn', () => {
     const ds = b.items.filter(i => i.type === 'decision')
     expect(ds).toHaveLength(1)
     expect(ds[0]!.body).toBe('y')
-    expect(b.items).toHaveLength(2)
+    expect(b.items).toHaveLength(1)
   })
   test('cuts a long recap to 10 lines', () => {
     const recap = Array.from({ length: 15 }, (_, i) => `l${i}`).join('\n')
     expect(mirrorTurn(emptyState(), { ask: 'q', recap }, 1)!.items.every(i => i.body.split('\n').length === 10)).toBe(true)
   })
+  test('an ask leaves an existing turn update untouched', () => {
+    const a = mirrorTurn(emptyState(), { recap: 'one' }, 1)
+    const b = mirrorTurn(a, { ask: 'Ship it?', recap: 'two' }, 2)
+    expect(tu(b)[0]).toMatchObject({ body: 'one', createdAt: 1 })
+  })
+  test('card items this turn: no turn update posted or rewritten', () => {
+    expect(mirrorTurn(emptyState(), { recap: 'x', cardWritten: true }, 1).items).toHaveLength(0)
+    const a = mirrorTurn(emptyState(), { recap: 'one' }, 1)
+    expect(mirrorTurn(a, { recap: 'two', cardWritten: true }, 2)).toEqual(a)
+  })
+  test('card items this turn still post the decision from an ask', () => {
+    const s = mirrorTurn(emptyState(), { ask: 'q?', recap: 'x', cardWritten: true }, 1)
+    expect(s.items.map(i => i.type)).toEqual(['decision'])
+  })
   test('without an ask only the turn update exists', () => {
     const s = mirrorTurn(emptyState(), { ask: '  ', recap: 'x' }, 1)!
     expect(s.items.map(i => i.type)).toEqual(['fyi'])
+  })
+})
+
+describe('mirrorTurn matching an open decision', () => {
+  const posted = (title: string, extra: object = {}) =>
+    ok(post(emptyState(), { type: 'decision', title, body: 'mine', ...extra }, 1)).state
+
+  test('ignores case, surrounding space and trailing punctuation', () => {
+    const s = mirrorTurn(posted('Run the code review'), { ask: ' run the code Review?! ', recap: 'r' }, 2)
+    expect(s.items).toHaveLength(1)
+  })
+
+  test('a different title still posts its own decision', () => {
+    expect(mirrorTurn(posted('Run the code review'), { ask: 'Run the tests?' }, 2).items).toHaveLength(2)
+  })
+
+  test('leaves a posted body alone, last or not', () => {
+    for (const extra of [{}, { last: true }]) {
+      const before = posted('Run the code review', extra)
+      expect(mirrorTurn(before, { ask: 'Run the code review?', recap: 'recap' }, 2)).toEqual(before)
+    }
+  })
+
+  test('leaves a mirrored body alone once card_update rewrote it', () => {
+    const a = mirrorTurn(emptyState(), { ask: 'Ship it?', recap: 'one' }, 1)
+    const u = update(a, 'ac1', { body: 'mine' })
+    if ('error' in u) throw new Error(u.error)
+    expect(mirrorTurn(u.state, { ask: 'Ship it?', recap: 'two' }, 2).items[0]!.body).toBe('mine')
+  })
+
+  test('a title-only card_update keeps the mirrored body refreshed', () => {
+    const a = mirrorTurn(emptyState(), { ask: 'Ship it?', recap: 'one' }, 1)
+    const u = update(a, 'ac1', { title: 'Ship it now?' })
+    if ('error' in u) throw new Error(u.error)
+    expect(mirrorTurn(u.state, { ask: 'Ship it now?', recap: 'two' }, 2).items[0]!.body).toBe('two')
   })
 })
 
@@ -475,5 +543,87 @@ describe('answerNow (card_answer)', () => {
     const r = answerNow(open(), 'ac1', undefined, 5)
     if ('error' in r) throw new Error(r.error)
     expect('error' in answerNow(r.state, 'ac1', undefined, 6)).toBe(true)
+  })
+})
+
+describe('pin to the end (last)', () => {
+  const seeded = () => {
+    let s = ok(post(emptyState(), { ...base, title: 'review', last: true }, 1)).state
+    s = ok(post(s, { ...base, title: 'one' }, 2)).state
+    return ok(post(s, { ...base, title: 'two' }, 3)).state
+  }
+  const titles = (s: ReturnType<typeof emptyState>) => list(s, 'open').map(i => i.title)
+
+  test('posted first but shown last', () => {
+    expect(titles(seeded())).toEqual(['one', 'two', 'review'])
+    expect(focused(seeded())?.title).toBe('one')
+    expect(collapsedLine(seeded())).toBe('1/3 open · FYI ac2: one')
+  })
+
+  test('stays last after more posts and a turn update', () => {
+    let s = ok(post(seeded(), { ...base, title: 'three' }, 4)).state
+    s = mirrorTurn(s, { recap: 'x' }, 5)
+    expect(titles(s)).toEqual(['one', 'two', 'three', 'Turn update', 'review'])
+  })
+
+  test('a last warning still sorts with the warnings, last items keep oldest first', () => {
+    let s = ok(post(seeded(), { ...base, type: 'warning', title: 'w', last: true }, 4)).state
+    s = ok(post(s, { ...base, title: 'review 2', last: true }, 5)).state
+    expect(titles(s)).toEqual(['w', 'one', 'two', 'review', 'review 2'])
+  })
+
+  test('shown once the others are answered', () => {
+    let s = seeded()
+    for (const id of ['ac2', 'ac3']) {
+      const r = answer(s, id, 4)
+      if ('error' in r) throw new Error(r.error)
+      s = r.state
+    }
+    expect(focused(s)?.title).toBe('review')
+    expect(collapsedLine(s)).toBe('1/1 open · FYI ac1: review')
+  })
+
+  test('stepping back from the first item reaches it', () => {
+    expect(focused(step(seeded(), -1))?.title).toBe('review')
+  })
+
+  test('reopen keeps the flag', () => {
+    const a = answer(seeded(), 'ac1', 4)
+    if ('error' in a) throw new Error(a.error)
+    const r = reopen(a.state, 'ac1')
+    if ('error' in r) throw new Error(r.error)
+    expect(r.item.last).toBe(true)
+  })
+
+  test('an ordinary post carries no flag', () => {
+    expect(ok(post(emptyState(), { ...base, last: false }, 1)).item.last).toBeUndefined()
+  })
+})
+
+describe('a new item takes focus from a last item', () => {
+  const onReview = () => ok(post(emptyState(), { ...base, title: 'review', last: true }, 1)).state
+  const stepped = () => step(ok(post(onReview(), { ...base, title: 'one' }, 2)).state, -1)
+
+  test('post moves focus off the shown last item', () => {
+    for (const s of [onReview(), stepped()]) {
+      expect(focused(s)?.title).toBe('review')
+      expect(focused(ok(post(s, { ...base, title: 'new' }, 3)).state)?.title).toBe('new')
+    }
+  })
+
+  test('also over an open warning', () => {
+    let s = ok(post(onReview(), { ...base, type: 'warning', title: 'w' }, 2)).state
+    s = step(s, -1)
+    expect(focused(s)?.title).toBe('review')
+    expect(focused(ok(post(s, { ...base, title: 'new' }, 3)).state)?.title).toBe('new')
+  })
+
+  test('a mirrored item moves it too', () => {
+    expect(focused(mirrorTurn(onReview(), { recap: 'x' }, 3))?.title).toBe('Turn update')
+    expect(focused(mirrorTurn(onReview(), { ask: 'q?' }, 3))?.title).toBe('q?')
+  })
+
+  test('another last item does not take it', () => {
+    expect(focused(ok(post(onReview(), { ...base, title: 'review 2', last: true }, 3)).state)?.title).toBe('review')
   })
 })

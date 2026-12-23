@@ -13,6 +13,8 @@ export type CardItem = {
   answeredAt?: number
   note?: string
   turnUpdate?: true
+  mirrored?: true
+  last?: true
 }
 
 // `unread` is absent in state persisted by earlier versions; the store treats that as [].

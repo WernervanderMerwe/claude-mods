@@ -374,29 +374,44 @@ for (const surface of ['terminal', 'desktop'] as const) {
   })
 }
 
-test('a wrap_up with an ask leaves a decision on the card', async ($, on) => {
-  let stored: any = { items: [], nextId: 1, unread: [] }
-  on('state.get', () => ({ value: { value: stored, version: 1 } }))
-  on('state.set', (_$, e: any) => {
-    if (e.key === 'items') stored = e.value
+const wrapUpStore = (on: any) => {
+  const box = { stored: { items: [], nextId: 1, unread: [] } as any }
+  on('state.get', () => ({ value: { value: box.stored, version: 1 } }))
+  on('state.set', (_$: any, e: any) => {
+    if (e.key === 'items') box.stored = e.value
     return { value: undefined }
   })
   on('tool.call', () => ({ result: {} }))
+  return box
+}
+
+test('a wrap_up with an ask leaves a decision on the card', async ($, on) => {
+  const box = wrapUpStore(on)
   const r: any = await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing', ask: 'Ship it?' } as any)
   expect(r.result).toEqual({})
-  expect(stored.items.find((i: any) => i.type === 'decision')).toMatchObject({ title: 'Ship it?', body: 'Did the thing', status: 'open' })
+  expect(box.stored.items.find((i: any) => i.type === 'decision')).toMatchObject({ title: 'Ship it?', body: 'Did the thing', status: 'open' })
 })
 
 test('a wrap_up without an ask leaves a Turn update fyi', async ($, on) => {
-  let stored: any = { items: [], nextId: 1, unread: [] }
-  on('state.get', () => ({ value: { value: stored, version: 1 } }))
-  on('state.set', (_$, e: any) => {
-    if (e.key === 'items') stored = e.value
-    return { value: undefined }
-  })
-  on('tool.call', () => ({ result: {} }))
+  const box = wrapUpStore(on)
   await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing' } as any)
-  expect(stored.items[0]).toMatchObject({ type: 'fyi', title: 'Turn update', body: 'Did the thing', status: 'open' })
+  expect(box.stored.items[0]).toMatchObject({ type: 'fyi', title: 'Turn update', body: 'Did the thing', status: 'open' })
+})
+
+test('a wrap_up after a card_post this turn leaves no Turn update', async ($, on) => {
+  const box = wrapUpStore(on)
+  await $.tool.call({ tool: 'mcp__review-card__card_post', type: 'fyi', title: 't', body: 'b' } as any)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing' } as any)
+  expect(box.stored.items.some((i: any) => i.turnUpdate)).toBe(false)
+  // the flag resets after the wrap_up, so the next one mirrors again
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Next' } as any)
+  expect(box.stored.items.find((i: any) => i.turnUpdate)).toMatchObject({ body: 'Next' })
+})
+
+test('a wrap_up with an ask posts the decision and no Turn update', async ($, on) => {
+  const box = wrapUpStore(on)
+  await $.tool.call({ tool: 'mcp__ccd_turn__wrap_up', recap: 'Did it', ask: 'Ship it?' } as any)
+  expect(box.stored.items.map((i: any) => i.type)).toEqual(['decision'])
 })
 
 for (const surface of ['terminal', 'desktop'] as const) {
@@ -430,3 +445,138 @@ test('card_answer denies an unknown or already-done id', async ($, on) => {
   expect(JSON.stringify(a)).toMatch(/unknown item ac9/)
   expect(JSON.stringify(b)).toMatch(/not open/)
 })
+
+test('card_post passes last through', async ($, on) => {
+  const box = wrapUpStore(on)
+  await $.tool.call({ tool: 'mcp__review-card__card_post', type: 'decision', title: 'review', body: 'b', last: true } as any)
+  expect(box.stored.items[0]).toMatchObject({ title: 'review', last: true })
+})
+
+const instruction = (commands: string[]) => ({ ...item('ac1', 'instruction', 1), commands })
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`a slash command draws Insert and not Copy on ${surface}`, async ($, on) => {
+    on('state.get', stateWith([instruction(['/x:y', 'ls'])]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect((await ui.find({ type: 'Button', key: 'insert-0' }))?.text).toBe('Insert')
+    expect(await ui.find({ type: 'Button', key: 'copy-0' })).toBeFalsy()
+    expect((await ui.find({ type: 'Button', key: 'copy-1' }))?.text).toBe('Copy')
+    expect(await ui.find({ type: 'Button', key: 'insert-1' })).toBeFalsy()
+    await ui.unmount()
+  })
+
+  for (const [name, typed, want] of [
+    ['an empty box', '', '/x:y '],
+    ['text already typed', 'the auth bead', '/x:y the auth bead'],
+  ] as const) {
+    test(`Insert puts the command first with ${name} and submits nothing on ${surface}`, async ($, on) => {
+      const calls: string[] = []
+      let fill: any
+      on('state.get', stateWith([instruction(['/x:y'])]))
+      on('prompt.read', () => ({ value: { text: typed, cursor: typed.length } }))
+      on('prompt.fill', (_$, e: any) => {
+        calls.push('fill')
+        fill = e
+        return { isFilled: true, text: e.text, cursor: e.text.length }
+      })
+      on('prompt.submit', () => {
+        calls.push('submit')
+        return { value: {} }
+      })
+      const ui = await $.ui.mount({ ...BAND, surface })
+      await ui.press({ key: 'insert-0' })
+      await ui.unmount()
+      expect(calls).toEqual(['fill'])
+      expect(fill.mode).toBe('replace')
+      expect(fill.text).toBe(want)
+    })
+  }
+
+  test(`an opened history item draws Insert for a slash command on ${surface}`, async ($, on) => {
+    on('state.get', histState([done('ac1', 5, { type: 'instruction', commands: ['/x:y'] })], { open: true, itemId: 'ac1' }))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Button', key: 'insert-0' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'copy-0' })).toBeFalsy()
+    await ui.unmount()
+  })
+}
+
+const post = { tool: 'mcp__review-card__card_post', type: 'fyi', title: 't', body: 'b' }
+const wrapUp = { tool: 'mcp__ccd_turn__wrap_up', recap: 'Did the thing' }
+const mirrored = (box: { stored: any }) => box.stored.items.some((i: any) => i.turnUpdate)
+
+for (const [name, extra, kept] of [
+  ['typed mid-turn keeps', { turnId: 't1' }, true],
+  ['starting a turn clears', {}, false],
+] as const) {
+  test(`a prompt ${name} the card-written flag`, async ($, on) => {
+    const box = wrapUpStore(on)
+    on('prompt.submit', (_$: unknown, e: any) => ({ text: e.text }))
+    await $.tool.call(post as any)
+    await $.prompt.submit({ text: 'hi', ...extra } as any)
+    await $.tool.call(wrapUp as any)
+    expect(mirrored(box)).toBe(!kept)
+  })
+}
+
+test('card_answer does not count as writing to the card', async ($, on) => {
+  const box = wrapUpStore(on)
+  await $.tool.call({ tool: 'mcp__review-card__card_answer', id: 'ac1' } as any)
+  await $.tool.call(wrapUp as any)
+  expect(mirrored(box)).toBe(true)
+})
+
+test("a subagent's card_post does not count for the main turn", async ($, on) => {
+  const box = wrapUpStore(on)
+  await $.tool.call({ ...post, agentId: 'a1' } as any)
+  await $.tool.call(wrapUp as any)
+  expect(mirrored(box)).toBe(true)
+})
+
+test('a refused card_post does not count as writing to the card', async ($, on) => {
+  let stored: any = { items: [], nextId: 1, unread: [] }
+  on('state.get', () => ({ value: { value: stored, version: 1 } }))
+  on('state.set', (_$: unknown, e: any) => {
+    if (e.key === 'items') stored = e.value
+    return { value: undefined }
+  })
+  // Only wrap_up is stubbed, so card_post runs for real and refuses the body.
+  on('tool.call', { tool: 'mcp__ccd_turn__wrap_up' }, () => ({ result: {} }))
+  const r: any = await $.tool.call({ ...post, body: Array(11).fill('x').join('\n') } as any)
+  expect(JSON.stringify(r)).toMatch(/over 10 lines/)
+  await $.tool.call(wrapUp as any)
+  expect(mirrored({ stored })).toBe(true)
+})
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`a path draws Copy and not Insert on ${surface}`, async ($, on) => {
+    on('state.get', stateWith([instruction(['/usr/bin/x', '/compact', '/x:y now'])]))
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Button', key: 'copy-0' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'insert-0' })).toBeFalsy()
+    expect(await ui.find({ type: 'Button', key: 'insert-1' })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'insert-2' })).toBeTruthy()
+    await ui.unmount()
+  })
+
+  for (const [command, typed, want] of [
+    ['/x:y', '/x:y ', '/x:y '],
+    ['/x:y', '/compact now', '/x:y now'],
+    ['/x:y', '/usr/bin/x', '/x:y /usr/bin/x'],
+    ['/x:y bd-1', '/x:y bd-1 ', '/x:y bd-1 '],
+  ] as const) {
+    test(`Insert of "${command}" over "${typed}" on ${surface}`, async ($, on) => {
+      let fill: any
+      on('state.get', stateWith([instruction([command])]))
+      on('prompt.read', () => ({ value: { text: typed, cursor: typed.length } }))
+      on('prompt.fill', (_$, e: any) => {
+        fill = e
+        return { isFilled: true, text: e.text, cursor: e.text.length }
+      })
+      const ui = await $.ui.mount({ ...BAND, surface })
+      await ui.press({ key: 'insert-0' })
+      await ui.unmount()
+      expect(fill.text).toBe(want)
+    })
+  }
+}
