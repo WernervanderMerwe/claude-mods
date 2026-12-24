@@ -35,6 +35,17 @@ Claude gets the tools from the plugin, but uses them far more reliably with a li
 - Review card: when the review-card tools are loaded, anything I must decide, do or know goes on the card, body 3-5 lines. Before every card_post, call card_list: if an open item covers the same thing, rewrite it with card_update. Chat then says only which ids changed.
 ```
 
+### Use it with your workflow skills
+
+I built the card around [Matt Pocock's skills](https://github.com/mattpocock/skills). A new feature gets one card per step, pinned behind everything else, and the code review always comes last. The plugin has no skill names in it. The workflow is only these lines in `~/.claude/CLAUDE.md`:
+
+```markdown
+- New features: post these steps at once as separate instruction items, all with `last: true`, each with its command: 1. `/mattpocock-skills:grill-with-docs`, 2. `/mattpocock-skills:to-spec`, 3. `/mattpocock-skills:to-tickets`, 4. open a new session and run `/mattpocock-skills:implement`. I press Done as I finish each one.
+- Code review is always the last step. As soon as there are code changes, post one decision "Run the code review" with `last: true`. Yes means you run `mattpocock-skills:code-review` and put the findings on the card.
+```
+
+If you use something else, swap the commands. For [superpowers](https://github.com/obra/superpowers) the steps would be `/superpowers:brainstorm`, `/superpowers:write-plan` and `/superpowers:execute-plan`, with `superpowers:requesting-code-review` as the review. I haven't run the card with superpowers myself.
+
 ## Development
 
 ```bash
