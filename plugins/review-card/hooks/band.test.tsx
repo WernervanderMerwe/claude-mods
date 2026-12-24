@@ -452,6 +452,34 @@ test('card_post passes last through', async ($, on) => {
   expect(box.stored.items[0]).toMatchObject({ title: 'review', last: true })
 })
 
+test('card_post on an open title updates that item, and names the other open items', async ($, on) => {
+  const box = wrapUpStore(on)
+  const send = async (title: string, body: string) =>
+    ((await $.tool.call({ tool: 'mcp__review-card__card_post', type: 'fyi', title, body } as any)) as any).result
+  await send('Dot', 'one')
+  const second = await send('Links', 'two')
+  expect(second).toMatch(/^posted ac2\. Also open: ac1 Dot\./)
+  // Without the word, closing a duplicate decision would record a Yes the person never gave.
+  expect(second).toMatch(/answer "ack"/)
+  expect(await send('dot.', 'three')).toMatch(/^updated ac1[^]*one$/)
+  expect(box.stored.items.map((i: any) => i.body)).toEqual(['three', 'two'])
+})
+
+test('card_post caps the list of other open items', async ($, on) => {
+  wrapUpStore(on)
+  let last: any
+  for (let n = 1; n <= 12; n++) last = await $.tool.call({ tool: 'mcp__review-card__card_post', type: 'fyi', title: `t${n} ${'x'.repeat(200)}`, body: 'b' } as any)
+  expect(last.result).toMatch(/and 3 more/)
+  expect(last.result.length).toBeLessThan(900)
+})
+
+test('card_update passes commands through', async ($, on) => {
+  const box = wrapUpStore(on)
+  await $.tool.call({ tool: 'mcp__review-card__card_post', type: 'instruction', title: 't', body: 'b', commands: ['old'] } as any)
+  await $.tool.call({ tool: 'mcp__review-card__card_update', id: 'ac1', commands: ['new'] } as any)
+  expect(box.stored.items[0].commands).toEqual(['new'])
+})
+
 const instruction = (commands: string[]) => ({ ...item('ac1', 'instruction', 1), commands })
 
 for (const surface of ['terminal', 'desktop'] as const) {

@@ -10,6 +10,7 @@ export type PostInput = {
 }
 
 export const MAX_BODY_LINES = 10
+const COMMANDS_ERROR = 'commands are only for instruction items'
 
 export const emptyState = (): CardState => ({ items: [], nextId: 1, unread: [] })
 
@@ -74,7 +75,7 @@ export function post(
   const text = cleanText(input.title, input.body)
   if ('error' in text) return text
   const { title, body } = text
-  if (input.commands && input.type !== 'instruction') return { error: 'commands are only for instruction items' }
+  if (input.commands && input.type !== 'instruction') return { error: COMMANDS_ERROR }
 
   const item: CardItem = {
     id: `ac${state.nextId}`,
@@ -104,8 +105,36 @@ export function post(
   return { state: next, item }
 }
 
-// Titles that differ only in case, outer space or trailing punctuation name the same decision.
+// Titles that differ only in case, outer space or trailing punctuation name the same item.
 const titleKey = (title: string): string => title.trim().replace(/[\s.,;:!?…]+$/, '').toLowerCase()
+
+const openByTitle = (state: CardState, type: CardItemType, title: string): CardItem | undefined =>
+  state.items.find(i => i.status === 'open' && i.type === type && titleKey(i.title) === titleKey(title))
+
+// Posting an open item's title again, with the same type, rewrites that item and hands back the old one.
+// It counts as a new post for everything else, focus included. The turn update item is left out: the next
+// recap would overwrite the text.
+export function postOrUpdate(
+  state: CardState,
+  input: PostInput,
+  now: number,
+): { state: CardState; item: CardItem; replaced?: CardItem } | { error: string } {
+  const same = openByTitle(state, input.type, input.title)
+  if (!same || same.turnUpdate) return post(state, input, now)
+  const posted = post(state, { ...input, last: input.last ?? same.last, blocking: input.blocking ?? same.blocking }, now)
+  if ('error' in posted) return posted
+  const item: CardItem = { ...posted.item, id: same.id, createdAt: same.createdAt }
+  return {
+    state: {
+      ...posted.state,
+      items: state.items.map(i => (i.id === same.id ? item : i)),
+      nextId: state.nextId,
+      ...(posted.state.focusId === posted.item.id ? { focusId: same.id } : {}),
+    },
+    item,
+    replaced: same,
+  }
+}
 
 // A wrap_up with an `ask` keeps an open decision titled with it. Its body follows the recap only while
 // it is still the mirror's own (`mirrored`), so a card_post or card_update body is never overwritten. Without
@@ -136,7 +165,7 @@ export function mirrorTurn(
 
   const title = (input.ask ?? '').trim().split(/\r?\n/)[0]?.trim() ?? ''
   if (title) {
-    const dec = open(next, i => i.type === 'decision' && titleKey(i.title) === titleKey(title))
+    const dec = openByTitle(next, 'decision', title)
     if (dec) {
       if (dec.mirrored) next = rewrite(next, dec.id)
     } else {
@@ -158,16 +187,17 @@ export function mirrorTurn(
 export function update(
   state: CardState,
   id: string,
-  patch: { title?: string; body?: string },
+  patch: { title?: string; body?: string; commands?: string[] },
 ): { state: CardState; item: CardItem } | { error: string } {
   const found = state.items.find(i => i.id === id)
   if (!found) return { error: `unknown item ${id}` }
-  if (patch.title === undefined && patch.body === undefined) return { error: 'nothing to change' }
+  if (patch.title === undefined && patch.body === undefined && !patch.commands) return { error: 'nothing to change' }
+  if (patch.commands && found.type !== 'instruction') return { error: COMMANDS_ERROR }
   const text = cleanText(patch.title ?? found.title, patch.body ?? found.body)
   if ('error' in text) return text
   // A body given here is Claude's own, so the wrap_up mirror stops refreshing it.
   const { mirrored: _r, ...own } = found
-  const item: CardItem = { ...(patch.body === undefined ? found : own), ...text }
+  const item: CardItem = { ...(patch.body === undefined ? found : own), ...text, ...(patch.commands ? { commands: patch.commands } : {}) }
   const { minimised: _m, ...rest } = state
   return {
     state: { ...rest, items: state.items.map(i => (i.id === id ? item : i)), focusId: id, focusForced: true },

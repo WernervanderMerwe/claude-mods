@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { mirrorTurn, answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, step, update, takeAnswers, toggleMinimised, isMinimised, focusLine, history, reopen, typeTag, historyLine, answerNow } from './store'
+import { mirrorTurn, answer, answerFor, answerLabel, collapsedLine, emptyState, focused, list, post, postOrUpdate, step, update, takeAnswers, toggleMinimised, isMinimised, focusLine, history, reopen, typeTag, historyLine, answerNow } from './store'
 
 const ok = (r: ReturnType<typeof post>) => {
   if ('error' in r) throw new Error(r.error)
@@ -625,5 +625,88 @@ describe('a new item takes focus from a last item', () => {
 
   test('another last item does not take it', () => {
     expect(focused(ok(post(onReview(), { ...base, title: 'review 2', last: true }, 3)).state)?.title).toBe('review')
+  })
+})
+
+describe('postOrUpdate', () => {
+  const review = { type: 'decision', title: 'Run the code review', body: 'old' } as const
+  const send = (state: ReturnType<typeof emptyState>, input: Parameters<typeof post>[1], now: number) => {
+    const r = postOrUpdate(state, input, now)
+    if ('error' in r) throw new Error(r.error)
+    return r
+  }
+
+  test('a post repeating an open title rewrites that item and hands back the old one', () => {
+    const first = send(emptyState(), review, 1)
+    const r = send(first.state, { ...review, title: 'run the code review?', body: 'new', last: true }, 2)
+    expect(r.replaced?.body).toBe('old')
+    expect(r.state.items).toHaveLength(1)
+    expect(r.item).toMatchObject({ id: 'ac1', title: 'run the code review?', body: 'new', last: true })
+    expect(r.state.items[0]).toEqual(r.item)
+  })
+
+  test('a repeat takes the new commands, or none, and keeps its pin unless told otherwise', () => {
+    const step1 = { type: 'instruction', title: 'Deploy', body: 'b' } as const
+    const first = send(emptyState(), { ...step1, commands: ['old'], last: true }, 1)
+    expect(send(first.state, { ...step1, commands: ['new'] }, 2).item).toMatchObject({ commands: ['new'], last: true })
+    const bare = send(first.state, { ...step1, last: false }, 2).item
+    expect(bare.commands).toBeUndefined()
+    expect(bare.last).toBeUndefined()
+  })
+
+  test('a different type, a different title or an answered item gets a new one', () => {
+    const first = send(emptyState(), review, 1)
+    expect(send(first.state, { ...review, type: 'fyi' }, 2).item.id).toBe('ac2')
+    expect(send(first.state, { ...review, title: 'Commit it' }, 2).item.id).toBe('ac2')
+    const closed = answer(first.state, 'ac1', 2)
+    if ('error' in closed) throw new Error(closed.error)
+    const r = send(closed.state, review, 3)
+    expect(r.item.id).toBe('ac2')
+    expect(r.replaced).toBeUndefined()
+  })
+
+  test('a post titled "Turn update" never lands in the turn update item, which the next recap overwrites', () => {
+    const s = mirrorTurn(emptyState(), { recap: 'r' }, 1)
+    expect(send(s, { type: 'fyi', title: 'Turn update', body: 'mine' }, 2).item.id).toBe('ac2')
+  })
+
+  test('a repeat leaves the card on the item being read', () => {
+    const a = send(emptyState(), { ...review, title: 'Pick colour' }, 1)
+    const b = send(a.state, { ...review, title: 'Pick size' }, 2)
+    const c = send(b.state, { ...review, last: true }, 3)
+    expect(focused(send(c.state, { ...review, title: 'Pick size', body: 'x' }, 4).state)?.id).toBe('ac1')
+    expect(focused(send(c.state, { ...review, body: 'x' }, 4).state)?.id).toBe('ac1')
+  })
+
+  test('a repeat does not cover an open warning', () => {
+    const a = send(emptyState(), review, 1)
+    const b = send(a.state, { type: 'warning', title: 'w', body: 'b' }, 2)
+    expect(focused(send(b.state, { ...review, body: 'x' }, 3).state)?.id).toBe('ac2')
+  })
+
+  test('a repeat takes the card off a last item and expands it, as a new post does', () => {
+    const a = send(emptyState(), { ...review, last: true }, 1)
+    const b = send(a.state, { ...review, title: 'Pick size' }, 2)
+    const onReview = toggleMinimised(step(b.state, 1))
+    const r = send(onReview, { ...review, title: 'Pick size', body: 'x' }, 3).state
+    expect(focused(onReview)?.id).toBe('ac1')
+    expect(focused(r)?.id).toBe('ac2')
+    expect(isMinimised(r)).toBe(false)
+  })
+
+  test('a repeat is held to the same limits as a new post', () => {
+    const first = send(emptyState(), review, 1)
+    expect('error' in postOrUpdate(first.state, { ...review, body: Array(11).fill('l').join('\n') }, 2)).toBe(true)
+    expect('error' in postOrUpdate(first.state, { ...review, commands: ['x'] }, 2)).toBe(true)
+  })
+})
+
+describe('update commands', () => {
+  test('replaces an instruction\'s commands and refuses them elsewhere', () => {
+    const a = ok(post(emptyState(), { type: 'instruction', title: 'Deploy', body: 'b', commands: ['old'] }, 1))
+    const r = update(a.state, 'ac1', { commands: ['new'] })
+    expect('error' in r ? r.error : r.item).toMatchObject({ body: 'b', commands: ['new'] })
+    const b = ok(post(emptyState(), base, 1))
+    expect('error' in update(b.state, 'ac1', { commands: ['x'] })).toBe(true)
   })
 })
